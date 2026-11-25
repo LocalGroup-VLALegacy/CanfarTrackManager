@@ -69,7 +69,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import archive
+from . import access, archive
 from . import config as projconfig
 from . import disk, inbox, qa, scheduler, sheets_bridge
 from . import jobs as joblog
@@ -135,6 +135,7 @@ class Controller:
         self.disk: dict = {}
         self.cycle_cache: dict = {}  # per-cycle values shared by handlers (reset in cycle())
         self.bridge = sheets_bridge.Bridge(self) if cfg.sheets.enabled else None
+        self.access_status: dict | None = None
 
     # ---- database helpers ------------------------------------------------
     def event(self, eb, frm, to, reason, **extra):
@@ -329,6 +330,8 @@ class Controller:
             log(f"fetch failed, skipping cycle: {e!r}")
             return
         self.cycle_cache = {}
+        if self.cycle_n == 1 or self.cycle_n % 12 == 0:
+            self.check_access()
         discover.sync(self)  # archive tracks (DISCOVERED) before requests and config tracks
         for e in self.cfg.track_specs():  # config tracks enter the queue before any requests
             self.load_state(e["eb"])
@@ -447,6 +450,7 @@ class Controller:
                                                 "alarm": archive.alarm(self.r)} if archive.enabled(self.cfg) else None,
                                     "qa_home_url": qa.qa_url(self, self.base_dir("products_dir") / "index.html"),
                                     "status_url": qa.qa_url(self, self.r.path / "status.html"),
+                                    "access": self.access_status,
                                     "owner": self.owner,
                                     "ebs": {eb: self.summary_row(st) for eb, st in states.items()}})
         try:
@@ -468,6 +472,18 @@ class Controller:
         return {**{k: st.get(k) for k in self.SUMMARY_KEYS},
                 "config": spec.get("config") or None,
                 "target": ", ".join(targets) or spec.get("target") or None}
+
+    def check_access(self):
+        """Compare the run root's ACLs with access.py's plan (two-tier dashboard access); report only."""
+        if not (self.cfg.project.group or self.cfg.dashboard.viewers_group):
+            return
+        try:
+            drift = access.check(self.cfg)
+        except Exception as e:  # noqa: BLE001 - e.g. no getfacl in the image
+            drift = [f"ACL check failed: {e!r}"]
+        if drift and drift != (self.access_status or {}).get("drift"):
+            self.event("-", "access", "drift", "; ".join(drift)[:500])
+        self.access_status = {"checked": iso(), "drift": drift}
 
     def write_status_page(self):
         """<root>/status.html for the viewers group (dashboard/static.py); never fails a cycle."""

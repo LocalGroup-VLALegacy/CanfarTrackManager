@@ -199,6 +199,14 @@ def main(argv=None) -> int:
     write_json(reports / f"init-{stamp}.json", rep)
     (reports / f"init-{stamp}.txt").write_text(text(rep) + "\n")
     print(json.dumps(rep, indent=1) if a.json else text(rep))
+    if cfg.project.group or cfg.dashboard.viewers_group:  # dashboard access (M5): report only
+        from . import access
+        try:
+            drift = access.check(cfg)
+        except Exception as e:  # noqa: BLE001
+            drift = [f"ACL check failed: {e!r}"]
+        print("\ndashboard access: " + ("as planned" if not drift else
+              "drift (fix with python -m trackmanager.access --project ... --apply):\n  " + "\n  ".join(drift)))
     return sheet_code or (0 if rep["clean"] else 1)
 
 

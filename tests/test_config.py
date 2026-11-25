@@ -46,7 +46,7 @@ def test_examples_load_without_path_checks(path):
 
 def test_starter_template_has_every_block_and_loads_with_placeholders_filled(tmp_path):
     data = yaml.safe_load(TEMPLATE.read_text())
-    assert set(data) == {"project", "inputs", "archive", "pipeline", "qa", "review", "sheets",
+    assert set(data) == {"project", "inputs", "archive", "pipeline", "qa", "dashboard", "review", "sheets",
                          "controller", "retention", "tracks"}
     data["project"]["root"] = str(tmp_path / "run")
     data["pipeline"]["casa_home"] = None
