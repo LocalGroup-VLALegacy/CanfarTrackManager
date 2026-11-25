@@ -13,6 +13,7 @@ dependencies = ["pyyaml"]
 [project.optional-dependencies]
 canfar = ["canfar==1.3.5"]          # the real scheduler backend (run_controller.sh installs it if missing)
 preview = ["openpyxl"]              # local .xlsx preview of the sheet template
+dashboard = ["panel>=1.4", "pandas"] # the operator dashboard app (already in skaha/astroml and skaha/base-notebook)
 test = ["pytest", "openpyxl"]
 
 [tool.setuptools.packages.find]
@@ -24,3 +25,6 @@ trackmanager = ["templates/*.yaml", "templates/sheets/*.yaml"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-p no:cacheprovider"
+# panel 1.9 deprecates Widget.name / button_type (for label / color), which panel 1.4 (skaha/base-notebook) lacks
+filterwarnings = ["ignore:Widget.name is deprecated:PendingDeprecationWarning",
+                  "ignore:button_type is deprecated:PendingDeprecationWarning"]

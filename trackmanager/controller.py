@@ -346,6 +346,7 @@ class Controller:
             self.bridge.publish(states)
             summ = read_json(self.r.summary) or {}
             write_json(self.r.summary, {**summ, "sheets": self.bridge.status()})
+        self.write_status_page()
         if not self.settled(states) or self.stays_up():
             self.maybe_handoff()  # a controller that stays up still needs a successor (14-day limit)
 
@@ -445,6 +446,8 @@ class Controller:
                                     "archive": {**(read_json(self.r.archive_dir / "sync.json") or {}),
                                                 "alarm": archive.alarm(self.r)} if archive.enabled(self.cfg) else None,
                                     "qa_home_url": qa.qa_url(self, self.base_dir("products_dir") / "index.html"),
+                                    "status_url": qa.qa_url(self, self.r.path / "status.html"),
+                                    "owner": self.owner,
                                     "ebs": {eb: self.summary_row(st) for eb, st in states.items()}})
         try:
             qa.write_index(self, states)
@@ -465,6 +468,14 @@ class Controller:
         return {**{k: st.get(k) for k in self.SUMMARY_KEYS},
                 "config": spec.get("config") or None,
                 "target": ", ".join(targets) or spec.get("target") or None}
+
+    def write_status_page(self):
+        """<root>/status.html for the viewers group (dashboard/static.py); never fails a cycle."""
+        try:
+            from .dashboard import static
+            static.write(self.r, review_cfg={"escalate_after_iterations": self.cfg.review.escalate_after_iterations})
+        except Exception as e:  # noqa: BLE001 - a status page must not stop the controller
+            log(f"status page not written: {e!r}")
 
     def maybe_handoff(self):
         after = (self.cfg.controller.relaunch_after_d or 0) * 86400
