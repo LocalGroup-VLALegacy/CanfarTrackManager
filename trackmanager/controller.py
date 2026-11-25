@@ -58,6 +58,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import getpass
 import json
 import os
 import platform
@@ -89,6 +90,12 @@ HANDLERS = {S.DISCOVERED: discover.run,
 SUBMITTERS = {S.STAGING: stage_local.submit, S.CALIBRATING: calibrate.submit}
 
 
+def run_owner() -> str:
+    """The CADC account this process runs as. Sessions are listed per account (fetch() shows only
+    the caller's own), so one run root's controller must always run under the same account."""
+    return os.environ.get("skaha_username") or getpass.getuser()
+
+
 def cert_info():
     pem = Path.home() / ".ssl" / "cadcproxy.pem"
     info = {"cert_path": str(pem)}
@@ -105,8 +112,11 @@ def cert_info():
 
 class Controller:
     def __init__(self, cfg: projconfig.ProjectConfig, root: Path, backend, me: str, lose_response=(),
-                 config_path: str | None = None, backend_kind: str = "canfar"):
+                 config_path: str | None = None, backend_kind: str = "canfar", owner: str | None = None,
+                 new_owner: bool = False):
         self.cfg = cfg
+        self.owner = owner or run_owner()
+        self.new_owner = new_owner
         self.r = Root(root)
         self.backend = backend
         self.me = me
@@ -248,7 +258,26 @@ class Controller:
         except Exception:
             return True
 
+    def check_owner(self, lease):
+        """Refuse to run under a different account than the run root's previous controller: this
+        account's fetch() would not list the other account's live workers, so they would look lost
+        and be retried (duplicate runs). --new-owner allows it once nothing is running."""
+        prev = (lease or {}).get("owner")
+        if not prev or prev == self.owner:
+            return
+        if not self.new_owner:
+            sys.exit(f"this run root's controller runs as {prev!r}, not {self.owner!r}: {prev}'s worker "
+                     f"sessions are invisible to {self.owner}, so they would be resubmitted. Ask {prev} to "
+                     "start it, or pass --new-owner once no worker is running")
+        sdir = self.r.summary.parent
+        running = sorted(p.stem for p in sdir.glob("*.json") if p.name != "summary.json"
+                         and scheduler.is_running(read_json(p) or {})) if sdir.exists() else []
+        if running:
+            sys.exit(f"--new-owner refused: tracks with a live attempt under {prev}: {', '.join(running)}")
+        self.event("-", "lease", "owner", f"controller owner changed from {prev} to {self.owner} (--new-owner)")
+
     def acquire_lease(self):
+        self.check_owner(read_json(self.r.lease))
         while True:
             lease = read_json(self.r.lease)
             if lease and self.me in lease.get("cancelled_successors", []):
@@ -267,7 +296,8 @@ class Controller:
                      "ago); refusing to start a second controller")
         prev = (lease or {}).get("holder")
         write_json(self.r.lease, {"holder": self.me, "started": self.started, "heartbeat": iso(),
-                                  "handoff_to": None, "released": False, "predecessor": prev})
+                                  "handoff_to": None, "released": False, "predecessor": prev,
+                                  "owner": self.owner, "config": self.config_path and str(self.config_path)})
         time.sleep(2)
         if read_json(self.r.lease)["holder"] != self.me:
             sys.exit("lost a race for the lease; another controller took it")
@@ -283,6 +313,8 @@ class Controller:
         alarm = archive.alarm(self.r)
         sheets_alarm = self.bridge.alarm() if self.bridge else None
         write_json(self.r.heartbeat, {"holder": self.me, "ts": iso(), "cycle": self.cycle_n,
+                                      "owner": self.owner, "poll_s": self.cfg.controller.poll_s,
+                                      "config": self.config_path and str(self.config_path),
                                       **({"archive_alarm": alarm} if alarm else {}),
                                       **({"sheets_alarm": sheets_alarm} if sheets_alarm else {}),
                                       "host": socket.gethostname(), **cert_info()})
@@ -413,18 +445,26 @@ class Controller:
                                     "archive": {**(read_json(self.r.archive_dir / "sync.json") or {}),
                                                 "alarm": archive.alarm(self.r)} if archive.enabled(self.cfg) else None,
                                     "qa_home_url": qa.qa_url(self, self.base_dir("products_dir") / "index.html"),
-                                    "ebs": {eb: {k: st.get(k) for k in
-                                                 ("stage", "activity", "iteration", "attempt", "detail", "updated",
-                                                  "hold", "hold_reason", "reason", "queued_at", "queue_position",
-                                                  "blocked_by", "qa_url", "request_state", "est_size_gb",
-                                                  "sdm_bytes", "stage_attempt")}
-                                            for eb, st in states.items()}})
+                                    "ebs": {eb: self.summary_row(st) for eb, st in states.items()}})
         try:
             qa.write_index(self, states)
         except OSError as e:
             log(f"QA index not written: {e!r}")
         jobs = joblog.write_views(self.r, self.cfg.name, iso())
         joblog.write_track_views(self.r, states, jobs, self.cfg.name, iso())
+
+    SUMMARY_KEYS = ("stage", "activity", "iteration", "attempt", "detail", "updated", "hold", "hold_reason",
+                    "reason", "queued_at", "queue_position", "blocked_by", "qa_url", "request_state",
+                    "requested_at", "est_size_gb", "sdm_bytes", "stage_attempt", "failure_class", "failed_from",
+                    "archive_url")
+
+    def summary_row(self, st):
+        """One track's row in state/summary.json; config and target feed the dashboard's counts."""
+        spec = self.spec(st)
+        targets = (st.get("preflight") or {}).get("targets") or []
+        return {**{k: st.get(k) for k in self.SUMMARY_KEYS},
+                "config": spec.get("config") or None,
+                "target": ", ".join(targets) or spec.get("target") or None}
 
     def maybe_handoff(self):
         after = (self.cfg.controller.relaunch_after_d or 0) * 86400
@@ -476,6 +516,9 @@ def main(argv=None):
     p.add_argument("--backend", choices=["canfar", "fake"], default="canfar")
     p.add_argument("--max-cycles", type=int, default=0, help="stop after N cycles (0 = until all settle)")
     p.add_argument("--lose-response", default="", help="comma-separated EBs whose create() response is discarded")
+    p.add_argument("--new-owner", action="store_true",
+                   help="allow this account to take over a run root whose controller ran under another "
+                        "account (only when no worker is running)")
     a = p.parse_args(argv)
 
     try:  # the fake backend runs placeholder workers, so CASA paths are not checked
@@ -488,7 +531,7 @@ def main(argv=None):
     me = sid if os.environ.get("TM_HEADLESS") else f"{sid}-local{os.getpid()}"
     backend = make_backend(a.backend, root)
     ctl = Controller(cfg, root, backend, me, [e for e in a.lose_response.split(",") if e],
-                     cfg.path, a.backend)
+                     cfg.path, a.backend, new_owner=a.new_owner)
     ctl.acquire_lease()
     ctl.event("-", "controller", "start", json.dumps(
         {"host": socket.gethostname(), "python": platform.python_version(), "backend": a.backend,
