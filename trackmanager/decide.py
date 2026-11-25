@@ -16,11 +16,11 @@ data is staged again, and the run uses the ticked rows of the track's flag sheet
 of the flag and refant files, so the controller freezes exactly what was decided.
 """
 import argparse
-import getpass
 import re
 from pathlib import Path
 
-from .store import Root, create_json, iso, read_json
+from .inbox import write_decision
+from .states import ACTIONS
 
 
 def main(argv=None):
@@ -28,8 +28,7 @@ def main(argv=None):
     p.add_argument("--root", required=True)
     p.add_argument("--eb", required=True)
     p.add_argument("--action", required=True,
-                   choices=["retry", "recheck", "include", "skip", "needs_manual", "hold", "release", "pass", "restart",
-                            "manual_review", "help_requested", "reopen"])
+                   choices=list(ACTIONS))
     p.add_argument("--iteration", type=int, help="iteration the verdict is for (default: current)")
     p.add_argument("--flags", type=Path, help="manual_flagging.txt for the next iteration (restart)")
     p.add_argument("--refant-ignore", help="antennas to avoid as refant, e.g. ea26,ea10 (restart)")
@@ -39,13 +38,7 @@ def main(argv=None):
         p.error(f"invalid EB name {a.eb!r} (letters, digits, '.', '_', '-')")
     if a.action != "restart" and (a.flags or a.refant_ignore):
         p.error("--flags and --refant-ignore go with --action restart")
-    r = Root(Path(a.root).resolve())
-    d = {"eb": a.eb, "action": a.action, "by": getpass.getuser(), "ts": iso()}
-    if a.action in ("pass", "restart", "manual_review", "help_requested"):
-        st = read_json(r.state(a.eb)) or {}
-        d["iteration"] = a.iteration or st.get("iteration", 1)
-    if a.notes or a.action in ("pass", "restart", "manual_review", "help_requested"):
-        d["notes"] = a.notes
+    inputs = None
     if a.action == "restart":
         inputs = {}
         if a.flags:
@@ -54,9 +47,8 @@ def main(argv=None):
             if not re.fullmatch(r"ea\d\d(,ea\d\d)*", a.refant_ignore):
                 p.error("--refant-ignore must look like ea26 or ea26,ea10")
             inputs["refant_ignore.txt"] = a.refant_ignore + "\n"
-        d["inputs"] = inputs
-    path = r.inbox / f"{a.eb}.{iso().replace(':', '')}.json"
-    create_json(path, d)
+    path = write_decision(Path(a.root).resolve(), a.eb, a.action, iteration=a.iteration, notes=a.notes,
+                          inputs=inputs)
     print(f"wrote {path}")
 
 

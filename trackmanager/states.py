@@ -49,6 +49,9 @@ CONTROLLER, OPERATOR, REVIEWER = "controller", "operator", "reviewer"
 # HELP REQUESTED hold the track for the operator (no rerun) until a later pass or restart.
 REVIEW_ACTIONS = ("pass", "restart", "manual_review", "help_requested")
 INPUT_FILES = ("manual_flagging.txt", "refant_ignore.txt")  # what a restart may carry
+# Operator actions (inbox/decisions; trackmanager/decide.py and the dashboard write them).
+OPERATOR_ACTIONS = ("retry", "recheck", "include", "skip", "needs_manual", "hold", "release", "reopen")
+ACTIONS = OPERATOR_ACTIONS + REVIEW_ACTIONS
 
 
 @dataclass(frozen=True)
@@ -152,3 +155,30 @@ def initial_stage(cfg=None, spec=None) -> tuple[str, str | None]:
     if (spec or {}).get("path"):
         return STAGING, QUEUED
     return CALIBRATING, QUEUED
+
+
+def actions_for(st: dict, verdicts: bool = True) -> list[str]:
+    """The inbox actions the controller will apply to this track now (the guards of inbox.apply
+    and review.apply, kept equal by tests/test_actions.py). `verdicts=False` leaves out the
+    reviewer verdicts, e.g. when they come from the flag sheets (sheets.enabled)."""
+    stage, reason = st.get("stage"), st.get("reason")
+    out = []
+    if stage == AWAITING_DECISION:
+        if reason in ("failed", "preflight_failed"):
+            out.append("retry")
+        if reason == "preflight_failed":
+            out.append("recheck")
+        if reason == "skip_candidate":
+            out.append("include")
+        out += ["skip", "needs_manual"]
+    elif stage == AWAITING_DATA:
+        out.append("skip")
+    elif stage == AWAITING_REVIEW and verdicts:
+        out += list(REVIEW_ACTIONS)
+    elif stage == DONE:
+        out.append("reopen")
+    if st.get("hold"):
+        out.append("release")
+    elif stage not in TERMINAL:
+        out.append("hold")
+    return out
