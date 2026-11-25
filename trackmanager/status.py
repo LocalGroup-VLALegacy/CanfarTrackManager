@@ -5,6 +5,7 @@
 import argparse
 from pathlib import Path
 
+from .dashboard.model import RunView
 from .store import Root, age_s, read_json, read_jsonl
 
 
@@ -23,6 +24,11 @@ def main(argv=None):
     print(f"lease      holder={lease.get('holder')} released={lease.get('released')} "
           f"handoff_to={lease.get('handoff_to')} predecessor={lease.get('predecessor')}")
     print(f"cert       not after {hb.get('cert_not_after')} (file mtime {hb.get('cert_mtime')})")
+    view = RunView(r)
+    if hb.get("owner"):
+        print(f"owner      {hb['owner']} (only this account may start the controller for this root)")
+    for al in view.alarms():
+        print(f"{al['level'].upper():<10} {al['kind']}: {al['message']}")
 
     full = read_json(r.summary, {})
     arc = full.get("archive")
@@ -35,8 +41,8 @@ def main(argv=None):
         print(f"sheets     last ok {h.get('last_ok')}, {h.get('consecutive_failures', 0)} failed steps in a row, "
               f"{sh.get('flag_sheets', 0)} track flag sheets, verdicts waiting {sh.get('pending_verdicts') or 'none'}"
               + (f"  ALARM: {sh['alarm']}" if sh.get("alarm") else ""))
-        for item in sh.get("needs_you") or []:
-            print(f"  needs you: {item['eb']}: {item['item']}: {item['detail']}")
+    for item in view.needs_you():
+        print(f"needs you  {item['eb']}: {item['item']}: {item['detail']}")
     w = full.get("workers") or {}
     if w:
         by = w.get("in_use_by_kind") or {}
