@@ -286,8 +286,12 @@ def test_review_restart_then_pass(tmp_path):
     assert st["science_dir"] == str(sci) and st["completed_iteration"] == 2 and st["raw_deleted_at"]
     # Project job log: one row per job, with the verdict on its output and the promoted one marked.
     import csv
-    jobs = {(r["iteration"], r["attempt"]): r for r in csv.DictReader(open(root / "jobs" / "jobs.csv"))}
+    rows = list(csv.DictReader(open(root / "jobs" / "jobs.csv")))
+    jobs = {(r["iteration"], r["attempt"]): r for r in rows if r["kind"] != "controller"}
     assert set(jobs) == {("1", "1"), ("2", "1")}
+    ctl_rows = [r for r in rows if r["kind"] == "controller"]  # the controller records its own session
+    assert len(ctl_rows) == 3  # this test starts the controller three times; each run is its own row
+    assert all(r["status"] == "released" and r["started"] and r["ended"] for r in ctl_rows)
     assert jobs[("1", "1")]["verdict"] == "restart" and not jobs[("1", "1")]["promoted"]
     assert jobs[("2", "1")]["verdict"] == "pass" and jobs[("2", "1")]["promoted"] == st["completed_at"]
     assert all(r["outcome"] == "verified" and r["eb"] == "trk" and r["submitted"] for r in jobs.values())

@@ -1,19 +1,69 @@
 """Operator and reviewer input: JSON files dropped into inbox/decisions/ (plan §3.2).
 The controller is the only writer of state/, so every action goes through here."""
 from __future__ import annotations
+import getpass
+import os
+import pwd
 import re
+from pathlib import Path
 
 from . import reopen, review
 from . import states
 from .states import REVIEW_ACTIONS
-from .store import iso, log, read_json, write_json
+from .store import Root, create_json, iso, log, read_json, write_json
+
+EB_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def write_decision(root, eb: str, action: str, by: str | None = None, iteration: int | None = None,
+                   notes: str = "", inputs: dict | None = None) -> Path:
+    """Drop one operator/reviewer decision into inbox/decisions/ (never overwrites; the controller
+    applies it on its next cycle). Used by trackmanager.decide and the dashboard."""
+    if not EB_RE.fullmatch(eb or ""):
+        raise ValueError(f"invalid EB name {eb!r} (letters, digits, '.', '_', '-')")
+    if action not in states.ACTIONS:
+        raise ValueError(f"unknown action {action!r} (one of {', '.join(states.ACTIONS)})")
+    if inputs and action != "restart":
+        raise ValueError("flag and refant inputs go with action restart")
+    r = root if isinstance(root, Root) else Root(Path(root))
+    d = {"eb": eb, "action": action, "by": by or os.environ.get("skaha_username") or getpass.getuser(),
+         "ts": iso()}
+    if action in REVIEW_ACTIONS:
+        d["iteration"] = iteration or (read_json(r.state(eb)) or {}).get("iteration", 1)
+    if notes or action in REVIEW_ACTIONS:
+        d["notes"] = notes
+    if action == "restart":
+        d["inputs"] = dict(inputs or {})
+    stem = f"{eb}.{d['ts'].replace(':', '')}"
+    for n in range(100):
+        path = r.inbox / f"{stem}{f'-{n}' if n else ''}.json"
+        try:
+            create_json(path, d)
+            return path
+        except FileExistsError:
+            continue
+    raise FileExistsError(f"could not name a new decision file for {eb} in {r.inbox}")
+
+
+def file_owner(path) -> str:
+    """The account that wrote an inbox file: the trustworthy actor once the inbox is group-writable."""
+    uid = os.stat(path).st_uid
+    try:
+        return pwd.getpwuid(uid).pw_name
+    except KeyError:
+        return f"uid:{uid}"
 
 
 def apply(ctl):
     for f in sorted(ctl.r.inbox.glob("*.json")) if ctl.r.inbox.exists() else []:
         d = read_json(f, {})
+        owner = file_owner(f)
+        d["by_owner"] = owner
+        if owner != getattr(ctl, "owner", owner):
+            # another operator's account wrote it: its own `by` is only a claim, the owner is the actor
+            d["by_claimed"], d["by"] = d.get("by"), owner
         eb, action = d.get("eb"), d.get("action")
-        valid = bool(eb) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", eb) is not None
+        valid = bool(eb) and EB_RE.fullmatch(eb) is not None
         st = read_json(ctl.r.state(eb)) if valid else None
         result = "ignored"
         if action == "request":
@@ -56,6 +106,8 @@ def apply(ctl):
             result = reopen.apply(ctl, st, d)
         elif st and action in ("hold", "release"):
             st["hold"] = action == "hold"
+            if action == "release":
+                st["hold_reason"] = None  # an operator release also clears a reviewer's hold
             write_json(ctl.r.state(eb), st)
             ctl.event(eb, st["stage"], st["stage"], f"operator {action}")
             result = "applied"

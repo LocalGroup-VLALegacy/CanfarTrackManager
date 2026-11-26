@@ -44,7 +44,7 @@ class ProjectCfg:
     name: str = ""
     vla_project_codes: list = dc.field(default_factory=list)
     root: str | None = None
-    group: str | None = None            # operators' CADC group (documentation; ACLs are set by hand)
+    group: str | None = None            # operators' CADC group: read + inbox write (trackmanager/access.py)
     session_prefix: str = "tm"          # prefix of every session this project submits; keep unique per space
 
 
@@ -122,6 +122,12 @@ class QaCfg:
     hosting: str = "local"
     group: str | None = None            # read-only CADC reviewer group
     url_base: str = "https://ws-uv.canfar.net/arc/files"
+
+
+@dc.dataclass
+class DashboardCfg:                     # M5 (docs/dashboard.md)
+    viewers_group: str | None = None    # CADC group with read-only dashboard access (not qa.group)
+    refresh_s: int = 60
 
 
 @dc.dataclass
@@ -209,6 +215,7 @@ class ProjectConfig:
     pipeline: PipelineCfg = dc.field(default_factory=PipelineCfg)
     qa: QaCfg = dc.field(default_factory=QaCfg)
     review: ReviewCfg = dc.field(default_factory=ReviewCfg)
+    dashboard: DashboardCfg = dc.field(default_factory=DashboardCfg)
     sheets: SheetsCfg = dc.field(default_factory=SheetsCfg)
     controller: ControllerCfg = dc.field(default_factory=ControllerCfg)
     retention: RetentionCfg = dc.field(default_factory=RetentionCfg)
@@ -324,6 +331,10 @@ class ProjectConfig:
                 errs.append(msg)
 
         need(self.project.name, "project.name is required")
+        need(not (self.dashboard.viewers_group and self.dashboard.viewers_group == self.qa.group),
+             "dashboard.viewers_group must differ from qa.group: viewers read tracks/, reviewers must not")
+        need(not (self.dashboard.viewers_group and self.dashboard.viewers_group == self.project.group),
+             "dashboard.viewers_group must differ from project.group (operators)")
         need(self.project.root or str(self.root) != ".", "project.root is required (or pass --root)")
         need(re.fullmatch(r"[A-Za-z0-9]+", self.project.session_prefix or ""),
              "project.session_prefix must be letters and digits")

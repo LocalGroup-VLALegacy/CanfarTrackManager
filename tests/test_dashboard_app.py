@@ -1,0 +1,172 @@
+"""M5: the panel app and the static status page build from a run root, and the app's actions
+reach inbox/decisions/. Skipped where panel is not installed."""
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from trackmanager.dashboard import static  # noqa: E402
+from trackmanager.dashboard.model import RunView  # noqa: E402
+from trackmanager.store import read_json, write_json  # noqa: E402
+
+from test_dashboard_model import EBS, make_root  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def no_canfar(monkeypatch):
+    """The dashboard lists the account's sessions before offering a relaunch: never the real platform here."""
+    from trackmanager.dashboard import model
+    monkeypatch.setattr(model, "canfar_headless_sessions", lambda: [])
+
+
+def test_static_page_escapes_and_lists_everything(tmp_path):
+    ebs = {**EBS, "x<y": {"stage": "AWAITING_DECISION", "reason": "failed", "detail": "<script>alert(1)</script>"}}
+    r = make_root(tmp_path, ebs=ebs)
+    hb = read_json(r.heartbeat)
+    write_json(r.heartbeat, {**hb, "ts": "2026-01-01T00:00:00Z"})  # static.write uses the real clock
+    path = static.write(r)
+    text = path.read_text()
+    assert path == r.path / "status.html"
+    assert "<script>alert" not in text and "&lt;script&gt;" in text
+    assert "heartbeat" in text and "request_data" in text and "M31" in text
+    assert not list(r.path.glob(".status.html.*"))
+
+
+def test_controller_cycle_writes_status_page(tmp_path):
+    from trackmanager import config as projconfig
+    from trackmanager.controller import Controller
+    from helpers import make_project
+    path, root = make_project(tmp_path, [])
+    root.mkdir()
+    c = Controller(projconfig.load(path, check_paths=False), root, backend=None, me="t-local1", config_path=path)
+    write_json(c.r.summary, {"ebs": {}})
+    c.write_status_page()
+    assert (root / "status.html").exists()
+
+
+pn = pytest.importorskip("panel")
+
+
+def texts(obj) -> str:
+    """All pane text inside a panel layout (alarms are rows of an Alert and its (?) icon)."""
+    out = [str(getattr(obj, "object", "") or ""), str(getattr(obj, "value", "") or "")]
+    for child in getattr(obj, "objects", []) or []:
+        out.append(texts(child))
+    return "\n".join(out)
+
+
+def test_app_builds_and_sends_actions(tmp_path):
+    from trackmanager.dashboard.app import Dashboard
+    r = make_root(tmp_path, ebs=EBS)
+    for eb, st in EBS.items():
+        write_json(r.state(eb), {"eb": eb, "attempt": 1, "iteration": 1, **st})
+    d = Dashboard(r.path, refresh_s=0)
+    assert set(d.tracks.value["eb"]) == set(EBS)
+    assert len(d.needs.value) == len(RunView(r).needs_you())
+    d.eb_select.value = "fail"
+    assert d.action.options == ["retry", "skip", "needs_manual", "hold"]
+    d.action.value = "retry"
+    d.notes.value = "fixed the cfg"
+    d.send()
+    sent = read_json(r.inbox / d.written[-1])
+    assert sent["action"] == "retry" and sent["eb"] == "fail" and sent["notes"] == "fixed the cfg"
+    d.action.value = "skip"           # needs a second press
+    d.send()
+    assert d.confirm.visible and len(d.written) == 1
+    d.send(confirmed=True)
+    assert len(d.written) == 2 and read_json(r.inbox / d.written[-1])["action"] == "skip"
+    assert len(d.pending.value) == 2
+
+
+def test_app_restart_carries_flags(tmp_path):
+    from trackmanager.dashboard.app import Dashboard
+    r = make_root(tmp_path, ebs=EBS)
+    write_json(r.state("many"), {"eb": "many", "attempt": 1, "iteration": 7, **EBS["many"]})
+    d = Dashboard(r.path, refresh_s=0)
+    d.eb_select.value = "many"
+    d.action.value = "restart"
+    assert d.flags.visible
+    d.flags.value = "mode='manual' antenna='ea10'"
+    d.refant.value = "ea26"
+    d.send(confirmed=True)
+    sent = read_json(r.inbox / d.written[-1])
+    assert sent["iteration"] == 7 and sent["inputs"] == {"manual_flagging.txt": "mode='manual' antenna='ea10'\n",
+                                                         "refant_ignore.txt": "ea26\n"}
+
+
+def test_read_only_account_gets_no_actions(tmp_path, monkeypatch):
+    from trackmanager.dashboard import app as appmod
+    r = make_root(tmp_path, ebs=EBS)
+    monkeypatch.setattr(appmod.RunView, "can_write", property(lambda self: False))
+    d = appmod.Dashboard(r.path, refresh_s=0)
+    assert not d.actions_box.visible and "read-only" in d.title.object
+
+
+def test_relaunch_only_for_the_controller_account(tmp_path, monkeypatch):
+    from trackmanager.dashboard.app import Dashboard
+    r = make_root(tmp_path, hb_age_s=4000, released=True, owner="alice")
+    monkeypatch.setenv("skaha_username", "bob")
+    d = Dashboard(r.path, refresh_s=0)
+    assert not d.relaunch_btn.visible
+    assert "Only **alice**" in texts(d.alarm_box)
+    monkeypatch.setenv("skaha_username", "alice")
+    d.refresh()
+    assert d.relaunch_btn.visible
+
+
+def test_no_relaunch_while_a_controller_is_submitted(tmp_path, monkeypatch, request):
+    """A submitted controller still Pending in the queue leaves no trace in the run root: the dashboard
+    lists the account's sessions instead of offering a second one (seen live 2026-11-26)."""
+    from trackmanager.dashboard.app import Dashboard
+    r = make_root(tmp_path, hb_age_s=4000, released=True, owner="alice")
+    monkeypatch.setenv("skaha_username", "alice")
+    sessions = [{"id": "p1", "name": "tm-ctrl-run", "status": "Pending"}]
+    d = Dashboard(r.path, refresh_s=0, session_lister=lambda: sessions)
+    assert not d.relaunch_btn.visible and "**p1** (Pending)" in texts(d.alarm_box)
+    d.relaunch()  # a stale click is refused too, without submitting
+    assert "already submitted" in d.relaunch_out.object
+    sessions[0]["status"] = "Failed"
+    d.refresh()
+    assert d.relaunch_btn.visible
+
+    def down():
+        raise RuntimeError("platform down")
+    d.session_lister = down  # sessions cannot be listed: the button stays, with a caution
+    d.refresh()
+    assert d.relaunch_btn.visible and "canfar ps" in texts(d.alarm_box)
+
+
+def test_help_is_built_in(tmp_path):
+    from trackmanager.dashboard import help as H
+    from trackmanager.dashboard.app import Dashboard
+    r = make_root(tmp_path, ebs=EBS, hb_age_s=5000)
+    d = Dashboard(r.path, refresh_s=0)
+    tabs = dict(zip(d.tabs._names, d.tabs.objects))
+    assert "Help" in tabs and "### Needs-you items" in texts(tabs["Help"])
+    if "header_tooltips" in d.jobs.param:  # column help on hover
+        assert d.jobs.header_tooltips["failure_class" if "failure_class" in d.jobs.header_tooltips else "outcome"]
+        assert set(d.tracks.header_tooltips) == set(d.tracks.value.columns)
+    if "description" in d.submit.param:
+        assert d.submit.description == H.PARTS["send"]
+    d.eb_select.value = "fail"
+    d.action.value = "retry"
+    assert H.ACTIONS["retry"] in d.action_help.object
+    assert not hasattr(d, "job_eb")  # tracks are found by typing under the jobs table's eb header
+
+
+def test_clicking_a_row_selects_it(tmp_path):
+    from types import SimpleNamespace
+    from trackmanager.dashboard.app import Dashboard
+    r = make_root(tmp_path, ebs=EBS)
+    for eb, st in EBS.items():
+        write_json(r.state(eb), {"eb": eb, "attempt": 1, "iteration": 1, **st})
+    write_json(r.jobs_summary, {"fail#i1a1": {"eb": "fail", "kind": "calibrate", "submitted": "1"},
+                                "req#i1a1": {"eb": "req", "kind": "calibrate", "submitted": "2"}})
+    d = Dashboard(r.path, refresh_s=0)
+    row = list(d.tracks.value["eb"]).index("nm")
+    Dashboard._pick(d.tracks, SimpleNamespace(row=row), "eb", d.eb_select)
+    assert d.eb_select.value == "nm"
+    row = list(d.jobs.value["key"]).index("fail#i1a1")
+    Dashboard._pick(d.jobs, SimpleNamespace(row=row), "key", d.log_job)
+    assert d.log_job.value == "fail#i1a1"

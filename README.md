@@ -28,7 +28,7 @@ not written yet.
 | Disk gate (`disk.py`): `controller.quota_tb` minus a per-phase model of every track's footprint, `min_free_tb` kept free | Working (M3); real-scheduler check on the IC10 SDM |
 | `fetch_raw` (NRAO download) | Not written (M6) |
 | `project.yaml` loader and the 10-stage state machine (`config.py`, `states.py`) | Working (M1); `DISCOVERED` has its handler (M2); `STAGING` has its handler (M3); `AWAITING_DATA` is in the table but has none yet (M6) |
-| Dashboard | Text status only (`python -m trackmanager.status`) |
+| Dashboard (M5): panel app each member runs in their own notebook session (`notebooks/Dashboard.ipynb`), `status.html` written each cycle for viewers, two-tier group access (`access.py`), actions limited to what the controller will apply, owner-only controller relaunch | Done 2026-11-26 for the owner (live check passed); group ACLs and the second-account checks in `docs/dashboard.md` not yet run |
 
 ## Layout
 
@@ -48,6 +48,8 @@ trackmanager/        Python package
   backend.py         CanfarBackend (canfar.sessions.Session) and FakeBackend (local subprocesses)
   worker.py          placeholder worker for tests and scheduler checks
   status.py          text dashboard     decide.py   operator/reviewer decisions -> inbox/
+  dashboard/         model.py (what the dashboard shows; stdlib), app.py (panel), static.py (status.html)
+  access.py          two-tier ACLs for operators and viewers (python -m trackmanager.access)
   request.py         add a track to the queue
   jobs.py            project job log and track log (python -m trackmanager.jobs)
   sheets.py          sheet template -> Sheets API requests, row values, xlsx preview
@@ -68,7 +70,8 @@ scripts/             run_controller.sh, submit_controller.sh, pydeps.sh, probe.s
 examples/            project.yaml examples (fake backend, placeholder workers, queue test, IC10 calibrate, archive sync)
 tests/               state table, config, scheduler, archive, preflight, init tests; fake-backend fault-injection, stage and discovery tests; offline Sheets tests
 tests/fixtures/      recorded TAP result and old-sheet rows for 24B-224, a synthetic project, small pipeline cfgs
-docs/                submission scheme and attempt lifecycle diagrams; qa_access.md; sheets_setup.md (Google setup)
+docs/                submission scheme and attempt lifecycle diagrams; qa_access.md; sheets_setup.md (Google setup); dashboard.md
+notebooks/           Dashboard.ipynb (outputs cleared before commit)
 ```
 
 ## Running
@@ -84,6 +87,8 @@ python -m trackmanager.config examples/project_ic10.yaml --check   # validate, p
 # controller as a headless CANFAR session; the run root is the track database in the project space
 bash scripts/submit_controller.sh examples/project_ic10.yaml [/arc/projects/<space>/<run>]   # default: project.root
 python -m trackmanager.status --root /arc/projects/<space>/<run>
+# dashboard: notebooks/Dashboard.ipynb in your own notebook session (docs/dashboard.md)
+python -m trackmanager.access --project <project.yaml> [--apply]   # group access for other members
 python -m trackmanager.decide --root <run> --eb <EB> --action restart --flags flags.txt --refant-ignore ea26
 python -m trackmanager.decide --root <run> --eb <EB> --action pass
 python -m trackmanager.decide --root <run> --eb <EB> --action retry|skip|needs_manual   # from AWAITING_DECISION
@@ -134,6 +139,7 @@ it failed in. Queued tracks show `queue_position` and `blocked_by` in `state/<EB
 | `project.vla_project_codes`, `inputs` | VLA project codes to sync; `source` (`nrao_link` or `arc_path`) and `eb_list` (`archive`, or `file:<csv>` as an allow-list) |
 | `archive` | `tap_url` (`https://…/tap`, or `file://<csv[.gz]>` for fixtures), `poll_h`, `bands_ghz`, `include_ebs` / `exclude_ebs` (SDM name or EB id), `min_duration_min`, `size_calibration`; `cones` is accepted but not used yet |
 | `sheets` | `enabled`, `tracker_id`, `flagbook_id`, `credentials` (service-account key, mode 600), `editors` (humans who may edit protected ranges), `links.qa_guide` / `flag_rows_help`, `drop_done_tabs_after_d`, `protection_check_cycles`; setup in `docs/sheets_setup.md`. With sheets on, the controller runs until every track is terminal |
+| `project.group`, `dashboard` | operators' CADC group; `viewers_group` (read-only dashboard; not `qa.group`) and `refresh_s` (`docs/dashboard.md`) |
 | `tracks` | tracks seeded from the file (tests, the IC10 run): `eb`, `priority`, `config`, `path` (SDM directory or tar) |
 
 Relative paths are taken from `project.root`; `--root` overrides it.

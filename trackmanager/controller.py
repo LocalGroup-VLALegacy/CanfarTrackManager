@@ -58,6 +58,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import getpass
 import json
 import os
 import platform
@@ -68,14 +69,14 @@ import sys
 import time
 from pathlib import Path
 
-from . import archive
+from . import access, archive
 from . import config as projconfig
 from . import disk, inbox, qa, scheduler, sheets_bridge
 from . import jobs as joblog
 from . import states as S
 from .stages import calibrate, discover, promote, qa_publish, stage_local
 from .backend import LIVE, make_backend
-from .store import Root, age_s, append_jsonl, iso, log, read_json, write_json
+from .store import Root, age_s, append_jsonl, iso, log, read_json, read_jsonl, write_json
 
 REPO = Path(__file__).resolve().parent.parent
 # What the cycle does for a track, by (stage, activity) or by stage. Submitting is separate:
@@ -87,6 +88,12 @@ HANDLERS = {S.DISCOVERED: discover.run,
             (S.CALIBRATING, S.PUBLISHING): qa_publish.run,
             S.PROMOTING: promote.run}
 SUBMITTERS = {S.STAGING: stage_local.submit, S.CALIBRATING: calibrate.submit}
+
+
+def run_owner() -> str:
+    """The CADC account this process runs as. Sessions are listed per account (fetch() shows only
+    the caller's own), so one run root's controller must always run under the same account."""
+    return os.environ.get("skaha_username") or getpass.getuser()
 
 
 def cert_info():
@@ -105,8 +112,11 @@ def cert_info():
 
 class Controller:
     def __init__(self, cfg: projconfig.ProjectConfig, root: Path, backend, me: str, lose_response=(),
-                 config_path: str | None = None, backend_kind: str = "canfar"):
+                 config_path: str | None = None, backend_kind: str = "canfar", owner: str | None = None,
+                 new_owner: bool = False):
         self.cfg = cfg
+        self.owner = owner or run_owner()
+        self.new_owner = new_owner
         self.r = Root(root)
         self.backend = backend
         self.me = me
@@ -125,6 +135,7 @@ class Controller:
         self.disk: dict = {}
         self.cycle_cache: dict = {}  # per-cycle values shared by handlers (reset in cycle())
         self.bridge = sheets_bridge.Bridge(self) if cfg.sheets.enabled else None
+        self.access_status: dict | None = None
 
     # ---- database helpers ------------------------------------------------
     def event(self, eb, frm, to, reason, **extra):
@@ -248,7 +259,26 @@ class Controller:
         except Exception:
             return True
 
+    def check_owner(self, lease):
+        """Refuse to run under a different account than the run root's previous controller: this
+        account's fetch() would not list the other account's live workers, so they would look lost
+        and be retried (duplicate runs). --new-owner allows it once nothing is running."""
+        prev = (lease or {}).get("owner")
+        if not prev or prev == self.owner:
+            return
+        if not self.new_owner:
+            sys.exit(f"this run root's controller runs as {prev!r}, not {self.owner!r}: {prev}'s worker "
+                     f"sessions are invisible to {self.owner}, so they would be resubmitted. Ask {prev} to "
+                     "start it, or pass --new-owner once no worker is running")
+        sdir = self.r.summary.parent
+        running = sorted(p.stem for p in sdir.glob("*.json") if p.name != "summary.json"
+                         and scheduler.is_running(read_json(p) or {})) if sdir.exists() else []
+        if running:
+            sys.exit(f"--new-owner refused: tracks with a live attempt under {prev}: {', '.join(running)}")
+        self.event("-", "lease", "owner", f"controller owner changed from {prev} to {self.owner} (--new-owner)")
+
     def acquire_lease(self):
+        self.check_owner(read_json(self.r.lease))
         while True:
             lease = read_json(self.r.lease)
             if lease and self.me in lease.get("cancelled_successors", []):
@@ -266,23 +296,52 @@ class Controller:
             sys.exit(f"lease held by {lease['holder']} (heartbeat {age_s(lease['heartbeat']):.0f}s "
                      "ago); refusing to start a second controller")
         prev = (lease or {}).get("holder")
+        dead = bool(lease) and not lease.get("released") and prev != self.me and self.stale(lease)
         write_json(self.r.lease, {"holder": self.me, "started": self.started, "heartbeat": iso(),
-                                  "handoff_to": None, "released": False, "predecessor": prev})
+                                  "handoff_to": None, "released": False, "predecessor": prev,
+                                  "owner": self.owner, "config": self.config_path and str(self.config_path)})
         time.sleep(2)
         if read_json(self.r.lease)["holder"] != self.me:
             sys.exit("lost a race for the lease; another controller took it")
         self.r.waiting(self.me).unlink(missing_ok=True)
         self.event("-", "lease", "held", f"acquired (predecessor {prev})")
+        if dead:  # it never released the lease: it died or hung (stale heartbeat)
+            self.job_self("lost", job_id=prev, ended=lease.get("heartbeat"),
+                          detail=f"heartbeat stale; lease taken over by {self.me}")
+        self.job_self("Running", started=self.started)
+
+    def job_self(self, status, job_id=None, **fields):
+        """A controller's own row in the project job log, keyed by session id (jobs.job_key).
+        Every controller records its start and exit, however it was launched (handoff successor,
+        submit_controller.sh, the dashboard's relaunch), and a successor marks a predecessor whose
+        stale lease it took over as lost."""
+        job_id = job_id or self.me
+        if job_id == self.me and status == "Running":
+            known = joblog.fold(read_jsonl(self.r.jobs)).get(job_id) or {}  # the raw log: summary.json may lag a cycle
+            if not known.get("name"):  # a handoff successor already has its name in the log
+                fields["name"] = socket.gethostname() if os.environ.get("TM_HEADLESS") else f"local-{job_id}"
+            fields.setdefault("image", self.cfg.controller.image if os.environ.get("TM_HEADLESS") else None)
+        append_jsonl(self.r.jobs, {"ts": iso(), "kind": "controller", "eb": "-", "job_id": job_id,
+                                   "status": status, "log_dir": str(self.r.path / "controller" / "logs"),
+                                   **{k: v for k, v in fields.items() if v is not None}})
+        if job_id == self.me and status != "Running":  # exiting: no later cycle will refresh the views
+            try:
+                joblog.write_views(self.r, self.cfg.name, iso())
+            except OSError as e:
+                log(f"job views not refreshed at exit: {e!r}")
 
     def check_lease_and_beat(self):
         lease = read_json(self.r.lease)
         if not lease or lease["holder"] != self.me:
+            self.job_self("lease_lost", ended=iso(), detail=f"lease held by {lease and lease['holder']}")
             sys.exit(f"lease now held by {lease and lease['holder']}; exiting")
         lease["heartbeat"] = iso()
         write_json(self.r.lease, lease)
         alarm = archive.alarm(self.r)
         sheets_alarm = self.bridge.alarm() if self.bridge else None
         write_json(self.r.heartbeat, {"holder": self.me, "ts": iso(), "cycle": self.cycle_n,
+                                      "owner": self.owner, "poll_s": self.cfg.controller.poll_s,
+                                      "config": self.config_path and str(self.config_path),
                                       **({"archive_alarm": alarm} if alarm else {}),
                                       **({"sheets_alarm": sheets_alarm} if sheets_alarm else {}),
                                       "host": socket.gethostname(), **cert_info()})
@@ -297,6 +356,8 @@ class Controller:
             log(f"fetch failed, skipping cycle: {e!r}")
             return
         self.cycle_cache = {}
+        if self.cycle_n == 1 or self.cycle_n % 12 == 0:
+            self.check_access()
         discover.sync(self)  # archive tracks (DISCOVERED) before requests and config tracks
         for e in self.cfg.track_specs():  # config tracks enter the queue before any requests
             self.load_state(e["eb"])
@@ -314,6 +375,7 @@ class Controller:
             self.bridge.publish(states)
             summ = read_json(self.r.summary) or {}
             write_json(self.r.summary, {**summ, "sheets": self.bridge.status()})
+        self.write_status_page()
         if not self.settled(states) or self.stays_up():
             self.maybe_handoff()  # a controller that stays up still needs a successor (14-day limit)
 
@@ -413,18 +475,49 @@ class Controller:
                                     "archive": {**(read_json(self.r.archive_dir / "sync.json") or {}),
                                                 "alarm": archive.alarm(self.r)} if archive.enabled(self.cfg) else None,
                                     "qa_home_url": qa.qa_url(self, self.base_dir("products_dir") / "index.html"),
-                                    "ebs": {eb: {k: st.get(k) for k in
-                                                 ("stage", "activity", "iteration", "attempt", "detail", "updated",
-                                                  "hold", "hold_reason", "reason", "queued_at", "queue_position",
-                                                  "blocked_by", "qa_url", "request_state", "est_size_gb",
-                                                  "sdm_bytes", "stage_attempt")}
-                                            for eb, st in states.items()}})
+                                    "status_url": qa.qa_url(self, self.r.path / "status.html"),
+                                    "access": self.access_status,
+                                    "owner": self.owner,
+                                    "ebs": {eb: self.summary_row(st) for eb, st in states.items()}})
         try:
             qa.write_index(self, states)
         except OSError as e:
             log(f"QA index not written: {e!r}")
         jobs = joblog.write_views(self.r, self.cfg.name, iso())
         joblog.write_track_views(self.r, states, jobs, self.cfg.name, iso())
+
+    SUMMARY_KEYS = ("stage", "activity", "iteration", "attempt", "detail", "updated", "hold", "hold_reason",
+                    "reason", "queued_at", "queue_position", "blocked_by", "qa_url", "request_state",
+                    "requested_at", "est_size_gb", "sdm_bytes", "stage_attempt", "failure_class", "failed_from",
+                    "archive_url")
+
+    def summary_row(self, st):
+        """One track's row in state/summary.json; config and target feed the dashboard's counts."""
+        spec = self.spec(st)
+        targets = (st.get("preflight") or {}).get("targets") or []
+        return {**{k: st.get(k) for k in self.SUMMARY_KEYS},
+                "config": spec.get("config") or None,
+                "target": ", ".join(targets) or spec.get("target") or None}
+
+    def check_access(self):
+        """Compare the run root's ACLs with access.py's plan (two-tier dashboard access); report only."""
+        if not (self.cfg.project.group or self.cfg.dashboard.viewers_group):
+            return
+        try:
+            drift = access.check(self.cfg)
+        except Exception as e:  # noqa: BLE001 - e.g. no getfacl in the image
+            drift = [f"ACL check failed: {e!r}"]
+        if drift and drift != (self.access_status or {}).get("drift"):
+            self.event("-", "access", "drift", "; ".join(drift)[:500])
+        self.access_status = {"checked": iso(), "drift": drift}
+
+    def write_status_page(self):
+        """<root>/status.html for the viewers group (dashboard/static.py); never fails a cycle."""
+        try:
+            from .dashboard import static
+            static.write(self.r, review_cfg={"escalate_after_iterations": self.cfg.review.escalate_after_iterations})
+        except Exception as e:  # noqa: BLE001 - a status page must not stop the controller
+            log(f"status page not written: {e!r}")
 
     def maybe_handoff(self):
         after = (self.cfg.controller.relaunch_after_d or 0) * 86400
@@ -438,6 +531,7 @@ class Controller:
                 write_json(self.r.lease, lease)
                 self.event("-", "lease", "released", f"handed over to {succ}")
                 log(f"successor {succ} is waiting; lease released, exiting")
+                self.job_self("handed_off", ended=iso(), detail=f"successor {succ}")
                 sys.exit(0)
             if not any(s["id"] == succ and s["status"] in LIVE for s in self.sessions) \
                     and (age_s(lease.get("handoff_at")) or 0) > self.cfg.controller.grace_s:
@@ -476,6 +570,9 @@ def main(argv=None):
     p.add_argument("--backend", choices=["canfar", "fake"], default="canfar")
     p.add_argument("--max-cycles", type=int, default=0, help="stop after N cycles (0 = until all settle)")
     p.add_argument("--lose-response", default="", help="comma-separated EBs whose create() response is discarded")
+    p.add_argument("--new-owner", action="store_true",
+                   help="allow this account to take over a run root whose controller ran under another "
+                        "account (only when no worker is running)")
     a = p.parse_args(argv)
 
     try:  # the fake backend runs placeholder workers, so CASA paths are not checked
@@ -488,7 +585,7 @@ def main(argv=None):
     me = sid if os.environ.get("TM_HEADLESS") else f"{sid}-local{os.getpid()}"
     backend = make_backend(a.backend, root)
     ctl = Controller(cfg, root, backend, me, [e for e in a.lose_response.split(",") if e],
-                     cfg.path, a.backend)
+                     cfg.path, a.backend, new_owner=a.new_owner)
     ctl.acquire_lease()
     ctl.event("-", "controller", "start", json.dumps(
         {"host": socket.gethostname(), "python": platform.python_version(), "backend": a.backend,
@@ -508,6 +605,7 @@ def main(argv=None):
             lease.update(released=True, released_at=iso())
             write_json(ctl.r.lease, lease)
             ctl.event("-", "lease", "released", "controller finished normally")
+            ctl.job_self("released", ended=iso(), detail=f"finished after cycle {ctl.cycle_n}")
             break
         time.sleep(cfg.controller.poll_s)
 

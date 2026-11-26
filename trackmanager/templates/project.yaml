@@ -7,7 +7,7 @@ project:
   name: <project-name>
   vla_project_codes: [<20A-346>]            # one or more VLA project codes (M2)
   root: /arc/projects/<space>/vla-calib/<project-name>   # the track database lives here
-  group: <space>                            # operators' CADC group (documentation only)
+  group: <space>                            # operators' CADC group: read the root, act on the dashboard (access.py)
   session_prefix: tm                        # prefix of every session this project submits; unique per project space
 
 inputs:
@@ -57,6 +57,10 @@ qa:
   hosting: local
   group: null                               # read-only CADC reviewer group (docs/qa_access.md)
   url_base: https://ws-uv.canfar.net/arc/files
+
+dashboard:                                  # M5, docs/dashboard.md
+  viewers_group: null                       # CADC group with read-only dashboard access (not qa.group)
+  refresh_s: 60
 
 review:
   enabled: true                             # false: a verified run goes straight to PROMOTING
