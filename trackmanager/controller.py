@@ -76,7 +76,7 @@ from . import jobs as joblog
 from . import states as S
 from .stages import calibrate, discover, promote, qa_publish, stage_local
 from .backend import LIVE, make_backend
-from .store import Root, age_s, append_jsonl, iso, log, read_json, write_json
+from .store import Root, age_s, append_jsonl, iso, log, read_json, read_jsonl, write_json
 
 REPO = Path(__file__).resolve().parent.parent
 # What the cycle does for a track, by (stage, activity) or by stage. Submitting is separate:
@@ -296,6 +296,7 @@ class Controller:
             sys.exit(f"lease held by {lease['holder']} (heartbeat {age_s(lease['heartbeat']):.0f}s "
                      "ago); refusing to start a second controller")
         prev = (lease or {}).get("holder")
+        dead = bool(lease) and not lease.get("released") and prev != self.me and self.stale(lease)
         write_json(self.r.lease, {"holder": self.me, "started": self.started, "heartbeat": iso(),
                                   "handoff_to": None, "released": False, "predecessor": prev,
                                   "owner": self.owner, "config": self.config_path and str(self.config_path)})
@@ -304,10 +305,35 @@ class Controller:
             sys.exit("lost a race for the lease; another controller took it")
         self.r.waiting(self.me).unlink(missing_ok=True)
         self.event("-", "lease", "held", f"acquired (predecessor {prev})")
+        if dead:  # it never released the lease: it died or hung (stale heartbeat)
+            self.job_self("lost", job_id=prev, ended=lease.get("heartbeat"),
+                          detail=f"heartbeat stale; lease taken over by {self.me}")
+        self.job_self("Running", started=self.started)
+
+    def job_self(self, status, job_id=None, **fields):
+        """A controller's own row in the project job log, keyed by session id (jobs.job_key).
+        Every controller records its start and exit, however it was launched (handoff successor,
+        submit_controller.sh, the dashboard's relaunch), and a successor marks a predecessor whose
+        stale lease it took over as lost."""
+        job_id = job_id or self.me
+        if job_id == self.me and status == "Running":
+            known = joblog.fold(read_jsonl(self.r.jobs)).get(job_id) or {}  # the raw log: summary.json may lag a cycle
+            if not known.get("name"):  # a handoff successor already has its name in the log
+                fields["name"] = socket.gethostname() if os.environ.get("TM_HEADLESS") else f"local-{job_id}"
+            fields.setdefault("image", self.cfg.controller.image if os.environ.get("TM_HEADLESS") else None)
+        append_jsonl(self.r.jobs, {"ts": iso(), "kind": "controller", "eb": "-", "job_id": job_id,
+                                   "status": status, "log_dir": str(self.r.path / "controller" / "logs"),
+                                   **{k: v for k, v in fields.items() if v is not None}})
+        if job_id == self.me and status != "Running":  # exiting: no later cycle will refresh the views
+            try:
+                joblog.write_views(self.r, self.cfg.name, iso())
+            except OSError as e:
+                log(f"job views not refreshed at exit: {e!r}")
 
     def check_lease_and_beat(self):
         lease = read_json(self.r.lease)
         if not lease or lease["holder"] != self.me:
+            self.job_self("lease_lost", ended=iso(), detail=f"lease held by {lease and lease['holder']}")
             sys.exit(f"lease now held by {lease and lease['holder']}; exiting")
         lease["heartbeat"] = iso()
         write_json(self.r.lease, lease)
@@ -505,6 +531,7 @@ class Controller:
                 write_json(self.r.lease, lease)
                 self.event("-", "lease", "released", f"handed over to {succ}")
                 log(f"successor {succ} is waiting; lease released, exiting")
+                self.job_self("handed_off", ended=iso(), detail=f"successor {succ}")
                 sys.exit(0)
             if not any(s["id"] == succ and s["status"] in LIVE for s in self.sessions) \
                     and (age_s(lease.get("handoff_at")) or 0) > self.cfg.controller.grace_s:
@@ -578,6 +605,7 @@ def main(argv=None):
             lease.update(released=True, released_at=iso())
             write_json(ctl.r.lease, lease)
             ctl.event("-", "lease", "released", "controller finished normally")
+            ctl.job_self("released", ended=iso(), detail=f"finished after cycle {ctl.cycle_n}")
             break
         time.sleep(cfg.controller.poll_s)
 

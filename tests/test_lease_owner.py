@@ -71,3 +71,60 @@ def test_summary_row_has_config_target_and_failure(tmp_path):
     row = c.summary_row(st)
     assert row["config"] == "D" and row["target"] == "IC10"
     assert row["failure_class"] == "oom" and row["failed_from"] == "CALIBRATING"
+
+
+# ---- the controller's own rows in the job log ------------------------------------------------
+from trackmanager import jobs as joblog  # noqa: E402
+
+
+def controller_jobs(c):
+    return {k: j for k, j in joblog.fold(read_jsonl(c.r.jobs)).items() if j.get("kind") == "controller"}
+
+
+def test_controller_records_itself_however_it_was_started(tmp_path):
+    c = ctl(tmp_path, "alice", me="sessA")
+    c.acquire_lease()
+    j = controller_jobs(c)["sessA"]
+    assert j["status"] == "Running" and j["started"] and j["name"] == "local-sessA"
+
+
+def test_manual_relaunches_are_separate_rows(tmp_path):
+    """Every submit_controller.sh session has the same name; rows are keyed by session id."""
+    for me in ("sessA", "sessB"):
+        c = ctl(tmp_path, "alice", me=me)
+        c.acquire_lease()
+        lease = read_json(c.r.lease)
+        write_json(c.r.lease, {**lease, "released": True})
+        c.job_self("released", ended="2026-11-26T01:00:00Z")
+    jobs = controller_jobs(c)
+    assert set(jobs) == {"sessA", "sessB"} and all(j["status"] == "released" for j in jobs.values())
+
+
+def test_successor_keeps_its_submitted_name(tmp_path):
+    c = ctl(tmp_path, "alice", me="succ1")
+    from trackmanager.store import append_jsonl
+    append_jsonl(c.r.jobs, {"ts": "2026-11-26T00:00:00Z", "kind": "controller", "eb": "-",
+                            "name": "tmrun-ctrl-7", "job_id": "succ1", "status": "submitted"})
+    c.acquire_lease()
+    j = controller_jobs(c)["succ1"]
+    assert j["name"] == "tmrun-ctrl-7" and j["status"] == "Running" and j["submitted"] == "2026-11-26T00:00:00Z"
+
+
+def test_dead_predecessor_is_marked_lost_with_wall_time(tmp_path):
+    c = ctl(tmp_path, "alice", me="new1")
+    from trackmanager.store import append_jsonl
+    append_jsonl(c.r.jobs, {"ts": "2026-11-26T00:00:00Z", "kind": "controller", "eb": "-", "name": "tm-ctrl-run",
+                            "job_id": "old1", "status": "Running", "started": "2026-11-26T00:00:00Z"})
+    write_json(c.r.lease, {"holder": "old1", "owner": "alice", "released": False,
+                           "heartbeat": "2026-11-26T02:00:00Z"})  # stale: long before now
+    c.acquire_lease()
+    old = controller_jobs(c)["old1"]
+    assert old["status"] == "lost" and old["ended"] == "2026-11-26T02:00:00Z" and old["wall_h"] == 2.0
+    assert "new1" in old["detail"]
+
+
+def test_released_predecessor_is_not_marked_lost(tmp_path):
+    c = ctl(tmp_path, "alice", me="new1")
+    write_json(c.r.lease, {"holder": "old1", "owner": "alice", "released": True, "heartbeat": "2026-11-26T02:00:00Z"})
+    c.acquire_lease()
+    assert "old1" not in controller_jobs(c)

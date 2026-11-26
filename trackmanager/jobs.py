@@ -5,7 +5,8 @@ The controller appends a row to jobs/jobs.jsonl whenever a job is submitted or c
 row per job and, every controller cycle, rewrites three views of it:
 
   jobs/summary.json   machine-readable, keyed "<eb>#i<iteration>a<attempt>" (or the session
-                      name for controller successors)
+                      id for controllers: each records its start and exit, a handoff successor
+                      also its submission; status Running | released | handed_off | lease_lost | lost)
   jobs/jobs.csv       the same table for a spreadsheet
   jobs/jobs.log       a fixed-width text table, newest first, for a terminal or a quick look
 
@@ -31,7 +32,7 @@ import io
 import sys
 from pathlib import Path
 
-from .store import Root, read_jsonl, write_json
+from .store import Root, parse_iso, read_jsonl, write_json
 
 COLUMNS = ("job_id", "name", "kind", "eb", "iteration", "attempt", "status", "outcome",
            "submitted", "started", "ended", "wall_h", "cores", "ram", "peak_rss_gb", "peak_disk_gb",
@@ -41,7 +42,8 @@ DONE_STATUSES = ("verified", "failed_verification")
 
 def job_key(row: dict) -> str:
     if row.get("kind") == "controller":
-        return row["name"]
+        # by session id: every manual relaunch has the same session name (tm-ctrl-<run>)
+        return row.get("job_id") or row["name"]
     if row.get("kind") == "stage":
         return f"{row['eb']}#stage-a{row['attempt']}"
     return f"{row['eb']}#i{row.get('iteration', 1)}a{row['attempt']}"
@@ -65,6 +67,11 @@ def fold(rows: list[dict]) -> dict[str, dict]:
             j["outcome"] = "verified"
         elif j.get("status") == "failed_verification":
             j["outcome"] = j.get("failure_class") or "failed"
+        if j.get("kind") == "controller" and j.get("wall_s") is None and j.get("started") and j.get("ended"):
+            try:
+                j["wall_s"] = round((parse_iso(j["ended"]) - parse_iso(j["started"])).total_seconds(), 1)
+            except (TypeError, ValueError):
+                pass
         if j.get("wall_s") is not None:
             j["wall_h"] = round(float(j["wall_s"]) / 3600, 2)
         if j.get("peak_rss_mb") is not None:
