@@ -41,6 +41,14 @@ def test_controller_cycle_writes_status_page(tmp_path):
 pn = pytest.importorskip("panel")
 
 
+def texts(obj) -> str:
+    """All pane text inside a panel layout (alarms are rows of an Alert and its (?) icon)."""
+    out = [str(getattr(obj, "object", "") or ""), str(getattr(obj, "value", "") or "")]
+    for child in getattr(obj, "objects", []) or []:
+        out.append(texts(child))
+    return "\n".join(out)
+
+
 def test_app_builds_and_sends_actions(tmp_path):
     from trackmanager.dashboard.app import Dashboard
     r = make_root(tmp_path, ebs=EBS)
@@ -94,7 +102,42 @@ def test_relaunch_only_for_the_controller_account(tmp_path, monkeypatch):
     monkeypatch.setenv("skaha_username", "bob")
     d = Dashboard(r.path, refresh_s=0)
     assert not d.relaunch_btn.visible
-    assert any("Only **alice**" in str(a.object) for a in d.alarm_box.objects)
+    assert "Only **alice**" in texts(d.alarm_box)
     monkeypatch.setenv("skaha_username", "alice")
     d.refresh()
     assert d.relaunch_btn.visible
+
+
+def test_help_is_built_in(tmp_path):
+    from trackmanager.dashboard import help as H
+    from trackmanager.dashboard.app import Dashboard
+    r = make_root(tmp_path, ebs=EBS, hb_age_s=5000)
+    d = Dashboard(r.path, refresh_s=0)
+    tabs = dict(zip(d.tabs._names, d.tabs.objects))
+    assert "Help" in tabs and "### Needs-you items" in texts(tabs["Help"])
+    if "header_tooltips" in d.jobs.param:  # column help on hover
+        assert d.jobs.header_tooltips["failure_class" if "failure_class" in d.jobs.header_tooltips else "outcome"]
+        assert set(d.tracks.header_tooltips) == set(d.tracks.value.columns)
+    if "description" in d.submit.param:
+        assert d.submit.description == H.PARTS["send"]
+    d.eb_select.value = "fail"
+    d.action.value = "retry"
+    assert H.ACTIONS["retry"] in d.action_help.object
+    assert not hasattr(d, "job_eb")  # tracks are found by typing under the jobs table's eb header
+
+
+def test_clicking_a_row_selects_it(tmp_path):
+    from types import SimpleNamespace
+    from trackmanager.dashboard.app import Dashboard
+    r = make_root(tmp_path, ebs=EBS)
+    for eb, st in EBS.items():
+        write_json(r.state(eb), {"eb": eb, "attempt": 1, "iteration": 1, **st})
+    write_json(r.jobs_summary, {"fail#i1a1": {"eb": "fail", "kind": "calibrate", "submitted": "1"},
+                                "req#i1a1": {"eb": "req", "kind": "calibrate", "submitted": "2"}})
+    d = Dashboard(r.path, refresh_s=0)
+    row = list(d.tracks.value["eb"]).index("nm")
+    Dashboard._pick(d.tracks, SimpleNamespace(row=row), "eb", d.eb_select)
+    assert d.eb_select.value == "nm"
+    row = list(d.jobs.value["key"]).index("fail#i1a1")
+    Dashboard._pick(d.jobs, SimpleNamespace(row=row), "key", d.log_job)
+    assert d.log_job.value == "fail#i1a1"

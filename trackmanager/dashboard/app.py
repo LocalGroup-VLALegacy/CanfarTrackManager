@@ -20,6 +20,7 @@ import pandas as pd
 import panel as pn
 
 from .. import inbox
+from . import help as H
 from .model import RunView, tail
 
 REPO = Path(__file__).resolve().parents[2]
@@ -29,6 +30,9 @@ TRACK_COLS = ["eb", "stage", "activity", "iteration", "attempt", "hold", "config
               "blocked_by", "failure_class", "updated", "detail"]
 JOB_COLS = ["key", "eb", "kind", "config", "iteration", "attempt", "status", "outcome", "submitted", "ended",
             "wall_h", "peak_rss_gb", "peak_disk_gb", "exit_code", "platform_status", "verdict", "job_id"]
+STAT_COLS = ["config", "jobs", "finished", "failed", "failure_rate", "failure_classes", "median_wall_h", "max_wall_h"]
+PENDING_COLS = ["file", "eb", "action", "by", "ts"]
+RECENT_COLS = ["file", "eb", "action", "by", "by_owner", "result", "processed"]
 LEVEL_ALERT = {"alarm": "danger", "warn": "warning", "info": "info"}
 
 
@@ -42,11 +46,30 @@ def frame(rows, cols=None) -> pd.DataFrame:
     return df.astype(object).where(df.notna(), "")
 
 
+def make(cls, **kw):
+    """cls(**kw) without the options this panel version lacks (e.g. `description`, `header_tooltips`
+    on older releases), so the dashboard still builds there, only with fewer tooltips."""
+    return cls(**{k: v for k, v in kw.items() if k in cls.param})
+
+
+def tip(text: str):
+    """A (?) icon that shows `text` on hover."""
+    if hasattr(pn.widgets, "TooltipIcon"):
+        return pn.widgets.TooltipIcon(value=text, align="center", margin=(0, 4))
+    return pn.pane.HTML(f"<span title='{html.escape(text, quote=True)}' style='cursor:help'>(?)</span>",
+                        align="center")
+
+
+def heading(text: str, key: str, level: int = 4):
+    return pn.Row(pn.pane.Markdown(f"{'#' * level} {text}", margin=(0, 0, 0, 10)), tip(H.PARTS[key]),
+                  sizing_mode="stretch_width")
+
+
 def table(df, **kw):
     opts = dict(disabled=True, show_index=False, pagination="local", page_size=20, sizing_mode="stretch_width",
-                header_filters=True)
+                header_filters=True, header_tooltips=H.column_tooltips(df.columns))
     opts.update(kw)
-    return pn.widgets.Tabulator(df, **opts)
+    return make(pn.widgets.Tabulator, value=df, **opts)
 
 
 class Dashboard:
@@ -55,79 +78,102 @@ class Dashboard:
         self.refresh_s = refresh_s
         self.view = RunView(self.root)
         self.written: list[str] = []  # inbox files this dashboard wrote, to show their results
+        P = H.PARTS
 
         # header
         self.title = pn.pane.Markdown(sizing_mode="stretch_width")
         self.alarm_box = pn.Column(sizing_mode="stretch_width")
-        self.refresh_btn = pn.widgets.Button(name="Refresh", button_type="default", width=90)
+        self.refresh_btn = make(pn.widgets.Button, name="Refresh", button_type="default", width=90,
+                                description=P["refresh"])
         self.refresh_btn.on_click(lambda e: self.refresh())
-        self.relaunch_btn = pn.widgets.Button(name="Relaunch controller", button_type="warning", width=180,
-                                              visible=False)
+        self.relaunch_btn = make(pn.widgets.Button, name="Relaunch controller", button_type="warning", width=180,
+                                 visible=False, description=P["relaunch"])
         self.relaunch_btn.on_click(self.relaunch)
+        self.relaunch_tip = tip(P["relaunch"])
         self.relaunch_out = pn.pane.Markdown(sizing_mode="stretch_width")
 
         # overview
         self.overview_md = pn.pane.Markdown(sizing_mode="stretch_width")
-        self.counts = table(frame([]), header_filters=False, pagination=None)
+        self.counts = table(frame([], ["target", "config", "total"]), header_filters=False, pagination=None)
         self.needs = table(frame([], ["eb", "stage", "item", "who", "detail"]))
 
         # tracks
         self.tracks = table(frame([], TRACK_COLS))
-        self.eb_select = pn.widgets.Select(name="Track", options=[], width=420)
+        self.tracks.on_click(lambda e: self._pick(self.tracks, e, "eb", self.eb_select))
+        self.eb_select = make(pn.widgets.Select, name="Track (or click a row above)", options=[], width=420,
+                              description=P["track_select"])
         self.eb_select.param.watch(lambda e: self.show_track(), "value")
         self.track_md = pn.pane.Markdown(sizing_mode="stretch_width")
         self.track_events = table(frame([], ["ts", "actor", "from", "to", "reason"]), page_size=10)
-        self.action = pn.widgets.Select(name="Action", options=[], width=200)
-        self.notes = pn.widgets.TextInput(name="Notes", placeholder="why (kept in the event log)", width=420)
-        self.flags = pn.widgets.TextAreaInput(name="manual_flagging.txt for the next iteration (restart only)",
-                                              height=120, sizing_mode="stretch_width", visible=False)
-        self.refant = pn.widgets.TextInput(name="Avoid as refant (restart only, e.g. ea26,ea10)", width=420,
-                                           visible=False)
+        self.action = make(pn.widgets.Select, name="Action", options=[], width=200, description=P["action_select"])
+        self.action_help = pn.pane.Markdown(sizing_mode="stretch_width")
+        self.notes = make(pn.widgets.TextInput, name="Notes", placeholder="why (kept in the event log)", width=420,
+                          description=P["notes"])
+        self.flags = make(pn.widgets.TextAreaInput, name="manual_flagging.txt for the next iteration (restart only)",
+                          height=120, sizing_mode="stretch_width", visible=False, description=P["flags"])
+        self.refant = make(pn.widgets.TextInput, name="Avoid as refant (restart only, e.g. ea26,ea10)", width=420,
+                           visible=False, description=P["refant"])
         self.action.param.watch(lambda e: self._restart_inputs(), "value")
-        self.submit = pn.widgets.Button(name="Send to controller", button_type="primary", width=180)
+        self.submit = make(pn.widgets.Button, name="Send to controller", button_type="primary", width=180,
+                           description=P["send"])
         self.submit.on_click(self.send)
-        self.confirm = pn.widgets.Button(name="Confirm", button_type="danger", width=120, visible=False)
+        self.confirm = make(pn.widgets.Button, name="Confirm", button_type="danger", width=120, visible=False,
+                            description=P["confirm"])
         self.confirm.on_click(lambda e: self.send(e, confirmed=True))
         self.action_msg = pn.pane.Markdown(sizing_mode="stretch_width")
-        self.actions_box = pn.Column(pn.pane.Markdown("#### Act on this track"), pn.Row(self.action, self.notes),
-                                     self.refant, self.flags, pn.Row(self.submit, self.confirm), self.action_msg,
+        self.actions_box = pn.Column(heading("Act on this track", "actions"), pn.Row(self.action, self.notes),
+                                     self.action_help, self.refant, self.flags,
+                                     pn.Row(self.submit, tip(P["send"]), self.confirm), self.action_msg,
                                      sizing_mode="stretch_width")
 
         # jobs
-        self.job_eb = pn.widgets.Select(name="EB", options=[""], width=260)
-        self.job_kind = pn.widgets.Select(name="Kind", options=["", "calibrate", "stage", "controller"], width=140)
-        self.job_status = pn.widgets.TextInput(name="Status / outcome contains", width=200)
-        self.job_class = pn.widgets.Select(name="Failure class", options=["", "failed", "oom", "deadline",
-                                                                          "cancelled", "lost"], width=150)
-        for w in (self.job_eb, self.job_kind, self.job_status, self.job_class):
+        jf = P["job_filters"]
+        self.job_kind = make(pn.widgets.Select, name="Kind", options=["", "calibrate", "stage", "controller"],
+                             width=140, description=jf)
+        self.job_status = make(pn.widgets.TextInput, name="Status / outcome contains", width=200, description=jf)
+        self.job_class = make(pn.widgets.Select, name="Failure class",
+                              options=["", "failed", "oom", "deadline", "cancelled", "lost"], width=150, description=jf)
+        for w in (self.job_kind, self.job_status, self.job_class):
             w.param.watch(lambda e: self.show_jobs(), "value")
         self.jobs = table(frame([], JOB_COLS))
-        self.stats = table(frame([]), header_filters=False, pagination=None)
-        self.log_job = pn.widgets.Select(name="Job", options=[], width=320)
-        self.log_file = pn.widgets.Select(name="Log file", options=[], width=260)
+        self.jobs.on_click(lambda e: self._pick(self.jobs, e, "key", self.log_job))
+        self.stats = table(frame([], STAT_COLS), header_filters=False, pagination=None)
+        self.log_job = make(pn.widgets.Select, name="Job (or click a row above)", options=[], width=320,
+                            description=P["logs"])
+        self.log_file = make(pn.widgets.Select, name="Log file", options=[], width=260, description=P["logs"])
         self.log_job.param.watch(lambda e: self._log_files(), "value")
         self.log_file.param.watch(lambda e: self.show_log(), "value")
         self.log_view = pn.pane.HTML(sizing_mode="stretch_width")
 
         # inbox
-        self.pending = table(frame([], ["file", "eb", "action", "by", "ts"]), header_filters=False)
-        self.recent = table(frame([], ["file", "eb", "action", "by", "by_owner", "result", "processed"]))
+        self.pending = table(frame([], PENDING_COLS), header_filters=False)
+        self.recent = table(frame([], RECENT_COLS))
 
         self.tabs = pn.Tabs(
-            ("Overview", pn.Column(self.overview_md, pn.pane.Markdown("### Needs you"), self.needs,
-                                   pn.pane.Markdown("### Tracks by target × config × stage"), self.counts,
+            ("Overview", pn.Column(heading("Project", "overview"), self.overview_md,
+                                   heading("Needs you", "needs_you", 3), self.needs,
+                                   heading("Tracks by target × config × stage", "counts", 3), self.counts,
                                    sizing_mode="stretch_width")),
-            ("Tracks", pn.Column(self.tracks, self.eb_select, self.track_md, self.actions_box,
-                                 pn.pane.Markdown("#### Events"), self.track_events, sizing_mode="stretch_width")),
-            ("Jobs", pn.Column(pn.Row(self.job_eb, self.job_kind, self.job_status, self.job_class), self.jobs,
-                               pn.pane.Markdown("#### Calibrate jobs by array config"), self.stats,
-                               pn.pane.Markdown("#### Logs"), pn.Row(self.log_job, self.log_file), self.log_view,
+            ("Tracks", pn.Column(heading("All tracks", "tracks"), self.tracks,
+                                 pn.Row(self.eb_select, tip(P["track_detail"])), self.track_md, self.actions_box,
+                                 heading("Events", "events"), self.track_events, sizing_mode="stretch_width")),
+            ("Jobs", pn.Column(heading("All jobs", "jobs"),
+                               pn.Row(self.job_kind, self.job_status, self.job_class, tip(jf)), self.jobs,
+                               heading("Calibrate jobs by array config", "stats"), self.stats,
+                               heading("Logs", "logs"), pn.Row(self.log_job, self.log_file), self.log_view,
                                sizing_mode="stretch_width")),
-            ("Inbox", pn.Column(pn.pane.Markdown("#### Waiting for the controller"), self.pending,
-                                pn.pane.Markdown("#### Processed (newest first)"), self.recent,
+            ("Inbox", pn.Column(heading("Waiting for the controller", "pending"), self.pending,
+                                heading("Processed (newest first)", "recent"), self.recent,
                                 sizing_mode="stretch_width")),
+            ("Help", pn.Column(pn.pane.Markdown("## Using this dashboard\n\nHover over a **(?)** or a column header "
+                                                "for help in place. Everything is also below, and in "
+                                                "`docs/dashboard.md`.\n\n" + H.reference()),
+                               sizing_mode="stretch_width")),
             dynamic=False, sizing_mode="stretch_width")
-        self.layout = pn.Column(pn.Row(self.title, self.refresh_btn, self.relaunch_btn), self.relaunch_out,
+        self.layout = pn.Column(pn.Row(self.title, tip(P["header"]), self.refresh_btn, self.relaunch_btn,
+                                       self.relaunch_tip),
+                                self.relaunch_out,
+                                pn.Row(pn.pane.Markdown("**Alarms**", margin=(0, 0, 0, 10)), tip(P["alarms"])),
                                 self.alarm_box, self.tabs, sizing_mode="stretch_width")
         self.refresh()
         self._periodic = None
@@ -142,10 +188,11 @@ class Dashboard:
         self.title.object = (f"## {self.root.name}\n`{self.root}` · controller **{state}** "
                              f"(session {c['holder']}, account {c['owner'] or '?'}, cycle {c['cycle']}) · "
                              f"you: **{v.user}**, {mode}")
-        self.relaunch_btn.visible = c["can_relaunch"] and v.can_write
-        self.alarm_box.objects = [pn.pane.Alert(f"**{a['kind']}**: {html.escape(a['message'])}",
-                                                alert_type=LEVEL_ALERT[a["level"]], sizing_mode="stretch_width")
-                                  for a in v.alarms()]
+        self.relaunch_btn.visible = self.relaunch_tip.visible = c["can_relaunch"] and v.can_write
+        self.alarm_box.objects = [pn.Row(pn.pane.Alert(f"**{a['kind']}**: {html.escape(a['message'])}",
+                                                       alert_type=LEVEL_ALERT[a["level"]], sizing_mode="stretch_width"),
+                                         tip(H.ALARMS.get(a["kind"], H.PARTS["alarms"])), sizing_mode="stretch_width")
+                                  for a in v.alarms()] or [pn.pane.Markdown("No alarms.", margin=(0, 0, 0, 10))]
         if not c["running"] and not c["can_relaunch"] and c["owner"] and c["owner"] != v.user:
             self.alarm_box.objects = self.alarm_box.objects + [pn.pane.Alert(
                 f"Only **{c['owner']}** can relaunch this root's controller (its worker sessions are visible "
@@ -154,18 +201,20 @@ class Dashboard:
         self.needs.value = frame(v.needs_you(), ["eb", "stage", "item", "who", "detail"])
         counts = v.stage_counts()
         self.counts.value = frame(counts["rows"], ["target", "config", *counts["stages"], "total"])
+        if "header_tooltips" in self.counts.param:
+            self.counts.header_tooltips = {**H.column_tooltips(["target", "config", "total"]),
+                                           **{st: f"Tracks in stage {st}." for st in counts["stages"]}}
         tracks = v.tracks()
         self.tracks.value = frame(tracks, TRACK_COLS)
         ebs = [t["eb"] for t in tracks]
         keep = self.eb_select.value
         self.eb_select.options = ebs
         self.eb_select.value = keep if keep in ebs else (ebs[0] if ebs else None)
-        self.job_eb.options = [""] + ebs
         self.show_track()
         self.show_jobs()
         ib = v.inbox()
-        self.pending.value = frame(ib["pending"], ["file", "eb", "action", "by", "ts"])
-        self.recent.value = frame(ib["recent"], ["file", "eb", "action", "by", "by_owner", "result", "processed"])
+        self.pending.value = frame(ib["pending"], PENDING_COLS)
+        self.recent.value = frame(ib["recent"], RECENT_COLS)
         self.actions_box.visible = v.can_write
 
     def _overview_text(self):
@@ -236,7 +285,9 @@ class Dashboard:
         self._restart_inputs()
 
     def _restart_inputs(self):
-        restart = self.action.value == "restart"
+        a = self.action.value
+        self.action_help.object = f"**{a}**: {H.ACTIONS.get(a, '')}" if a else ""
+        restart = a == "restart"
         self.flags.visible = self.refant.visible = restart
         self.confirm.visible = False
 
@@ -271,12 +322,11 @@ class Dashboard:
 
     # ---- jobs ------------------------------------------------------------
     def show_jobs(self):
-        rows = self.view.jobs(eb=self.job_eb.value or None, kind=self.job_kind.value or None,
+        rows = self.view.jobs(kind=self.job_kind.value or None,
                               status=self.job_status.value or None, failure_class=self.job_class.value or None)
         self.jobs.value = frame(rows, JOB_COLS)
         stats = self.view.job_stats()
-        self.stats.value = frame(stats, ["config", "jobs", "finished", "failed", "failure_rate", "failure_classes",
-                                         "median_wall_h", "max_wall_h"])
+        self.stats.value = frame(stats, STAT_COLS)
         keys = [r["key"] for r in rows]
         keep = self.log_job.value
         self.log_job.options = keys
@@ -301,6 +351,16 @@ class Dashboard:
             text = f"cannot read: {e}"
         self.log_view.object = (f"<pre style='max-height:600px;overflow:auto;font-size:12px;"
                                 f"white-space:pre-wrap'>{html.escape(text)}</pre>")
+
+    @staticmethod
+    def _pick(tab, event, col, select):
+        """A click on a table row selects that row's track or job in `select`."""
+        try:
+            value = tab.value.iloc[event.row][col]
+        except (IndexError, KeyError, TypeError):
+            return
+        if value in select.options or (isinstance(select.options, dict) and value in select.options.values()):
+            select.value = value
 
     # ---- controller ------------------------------------------------------
     def relaunch(self, event=None):

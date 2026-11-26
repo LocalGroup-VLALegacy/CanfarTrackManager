@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 
 from ..store import iso
+from . import help as H
 from .model import RunView
 
 CSS = """body{font-family:system-ui,-apple-system,Segoe UI,sans-serif;margin:16px;color:#1d1d1f;background:#fff}
@@ -27,7 +28,7 @@ a{color:#7fb3ff}}"""
 def _table(rows, cols, links=()):
     if not rows:
         return "<p><i>none</i></p>"
-    head = "".join(f"<th>{html.escape(c)}</th>" for c in cols)
+    head = "".join(f"<th title='{html.escape(H.COLUMNS.get(c, ''), quote=True)}'>{html.escape(c)}</th>" for c in cols)
     body = []
     for r in rows:
         cells = []
@@ -46,7 +47,8 @@ def render(view: RunView) -> str:
     c = view.controller()
     state = "running" if c["running"] else "STALE (no heartbeat)" if c["stale"] else "exited" if c["exited"] \
         else "never started"
-    alarms = "".join(f"<div class='al {a['level']}'><b>{html.escape(a['kind'])}</b>: {html.escape(a['message'])}</div>"
+    alarms = "".join(f"<div class='al {a['level']}' title='{html.escape(H.ALARMS.get(a['kind'], ''), quote=True)}'>"
+                     f"<b>{html.escape(a['kind'])}</b>: {html.escape(a['message'])}</div>"
                      for a in view.alarms()) or "<p>No alarms.</p>"
     counts = view.stage_counts()
     tracks = [{**t, "qa": view.qa_url(t["eb"], t.get("iteration") or 1) if t.get("qa_url") else None,
@@ -61,6 +63,7 @@ def render(view: RunView) -> str:
 <p class="meta">Written {iso()} by the controller (summary {html.escape(str(s.get('ts')))}); controller <b>{state}</b>,
 account {html.escape(str(c['owner'] or '?'))}, cycle {c['cycle']}. This page is rewritten each cycle while the controller runs:
 if its time is old, the controller is down.{qa}</p>
+<p class="meta">Hover over a column header for what it means; the full reference is in docs/dashboard.md.</p>
 <h2>Alarms</h2>{alarms}
 <h2>Needs a person</h2>{_table(view.needs_you(), ["eb", "stage", "item", "who", "detail"])}
 <h2>Tracks by target × config × stage</h2>{_table(counts["rows"], ["target", "config", *counts["stages"], "total"])}
