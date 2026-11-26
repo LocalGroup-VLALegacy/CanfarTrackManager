@@ -192,3 +192,27 @@ def test_inbox_pending_and_results(tmp_path):
     v = RunView(r, now=NOW)
     assert v.inbox()["pending"] == [] and v.decision_result(p.name) == "applied"
     assert v.can_write
+
+
+def test_controller_session_names(tmp_path):
+    v = RunView(make_root(tmp_path), now=NOW)  # root folder "run"
+    assert v.controller_session_name("tm-ctrl-run")          # submit_controller.sh / dashboard relaunch
+    assert v.controller_session_name("tm-run-ctrl-12")       # a handoff successor
+    assert not v.controller_session_name("tm-run-cal-abc")   # a worker
+    assert not v.controller_session_name("tm-ctrl-other")
+
+
+def test_submitted_controllers(tmp_path):
+    r = make_root(tmp_path, hb_age_s=4000, released=True)  # exited controller, lease holder s1
+    v = RunView(r, now=NOW)
+    sessions = [{"id": "p1", "name": "tm-ctrl-run", "status": "Pending"},
+                {"id": "h1", "name": "tm-run-ctrl-7", "status": "Running"},
+                {"id": "s1", "name": "tm-ctrl-run", "status": "Running"},    # the dead lease holder, still listed
+                {"id": "f1", "name": "tm-ctrl-run", "status": "Failed"},
+                {"id": "w1", "name": "tm-run-cal-x", "status": "Running"}]
+    assert [s["id"] for s in v.submitted_controllers(lambda: sessions)] == ["p1", "h1"]
+    assert v.submitted_controllers(lambda: []) == []
+
+    def down():
+        raise RuntimeError("platform down")
+    assert v.submitted_controllers(down) is None

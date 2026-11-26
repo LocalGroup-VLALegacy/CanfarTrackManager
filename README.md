@@ -28,7 +28,7 @@ not written yet.
 | Disk gate (`disk.py`): `controller.quota_tb` minus a per-phase model of every track's footprint, `min_free_tb` kept free | Working (M3); real-scheduler check on the IC10 SDM |
 | `fetch_raw` (NRAO download) | Not written (M6) |
 | `project.yaml` loader and the 10-stage state machine (`config.py`, `states.py`) | Working (M1); `DISCOVERED` has its handler (M2); `STAGING` has its handler (M3); `AWAITING_DATA` is in the table but has none yet (M6) |
-| Dashboard (M5): panel app each member runs in their own notebook session (`notebooks/Dashboard.ipynb`), `status.html` written each cycle for viewers, two-tier group access (`access.py`), actions limited to what the controller will apply, owner-only controller relaunch | Code and offline tests done; live and second-account checks in `docs/dashboard.md` |
+| Dashboard (M5): panel app each member runs in their own notebook session (`notebooks/Dashboard.ipynb`), `status.html` written each cycle for viewers, two-tier group access (`access.py`), actions limited to what the controller will apply, owner-only controller relaunch | Done 2026-11-26 for the owner (live check passed); group ACLs and the second-account checks in `docs/dashboard.md` not yet run |
 
 ## Layout
 

@@ -27,7 +27,9 @@ PARTS = {
     "relaunch": "Start the controller again as a headless session (scripts/submit_controller.sh with the "
                 "project.yaml it last used). Shown only when no controller is running and you are the account it "
                 "runs as: another account's controller could not see this one's worker sessions and would "
-                "submit them again. A headless session takes about 4-6 minutes to start.",
+                "submit them again. Also hidden while a controller for this run is submitted but not yet "
+                "started (Pending in canfar ps). A headless session takes about 4-6 minutes to start, longer "
+                "when the platform is busy.",
     "alarms": "Problems found in the run root's files, most serious first. Red: act now (a dead controller, "
               "an expiring certificate, failing archive or Sheets steps, sheet protections removed). Yellow: "
               "worth a look. Blue: information.",

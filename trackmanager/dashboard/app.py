@@ -73,9 +73,10 @@ def table(df, **kw):
 
 
 class Dashboard:
-    def __init__(self, root, refresh_s: int = 60):
+    def __init__(self, root, refresh_s: int = 60, session_lister=None):
         self.root = Path(root).resolve()
         self.refresh_s = refresh_s
+        self.session_lister = session_lister  # None: the canfar client (RunView.submitted_controllers)
         self.view = RunView(self.root)
         self.written: list[str] = []  # inbox files this dashboard wrote, to show their results
         P = H.PARTS
@@ -188,7 +189,9 @@ class Dashboard:
         self.title.object = (f"## {self.root.name}\n`{self.root}` · controller **{state}** "
                              f"(session {c['holder']}, account {c['owner'] or '?'}, cycle {c['cycle']}) · "
                              f"you: **{v.user}**, {mode}")
-        self.relaunch_btn.visible = self.relaunch_tip.visible = c["can_relaunch"] and v.can_write
+        can_relaunch = c["can_relaunch"] and v.can_write
+        submitted = v.submitted_controllers(self.session_lister) if can_relaunch else []
+        self.relaunch_btn.visible = self.relaunch_tip.visible = can_relaunch and not submitted
         self.alarm_box.objects = [pn.Row(pn.pane.Alert(f"**{a['kind']}**: {html.escape(a['message'])}",
                                                        alert_type=LEVEL_ALERT[a["level"]], sizing_mode="stretch_width"),
                                          tip(H.ALARMS.get(a["kind"], H.PARTS["alarms"])), sizing_mode="stretch_width")
@@ -197,6 +200,16 @@ class Dashboard:
             self.alarm_box.objects = self.alarm_box.objects + [pn.pane.Alert(
                 f"Only **{c['owner']}** can relaunch this root's controller (its worker sessions are visible "
                 "only to that account). Decisions you send are applied when it runs again.", alert_type="secondary")]
+        if submitted:
+            self.alarm_box.objects = self.alarm_box.objects + [pn.pane.Alert(
+                "A controller for this run is already submitted: " + ", ".join(
+                    f"**{s['id']}** ({s['status']})" for s in submitted) + ". It takes the lease when it "
+                "starts (a headless session can wait in the queue for a while); no relaunch is offered meanwhile.",
+                alert_type="secondary")]
+        elif submitted is None:
+            self.alarm_box.objects = self.alarm_box.objects + [pn.pane.Alert(
+                "Could not list your sessions, so a controller that is submitted but not yet started would not "
+                "show here: check `canfar ps` before relaunching.", alert_type="secondary")]
         self.overview_md.object = self._overview_text()
         self.needs.value = frame(v.needs_you(), ["eb", "stage", "item", "who", "detail"])
         counts = v.stage_counts()
@@ -367,6 +380,12 @@ class Dashboard:
         c = RunView(self.root).controller()  # check again: someone may have started it meanwhile
         if not c["can_relaunch"]:
             self.relaunch_out.object = "Not relaunched: the controller is running, or you are not its account."
+            self.refresh()
+            return
+        submitted = RunView(self.root).submitted_controllers(self.session_lister)
+        if submitted:
+            self.relaunch_out.object = ("Not relaunched: a controller for this run is already submitted ("
+                                        + ", ".join(f"{s['id']} {s['status']}" for s in submitted) + ").")
             self.refresh()
             return
         cmd = ["bash", str(REPO / "scripts" / "submit_controller.sh"), c["config"], str(self.root)]

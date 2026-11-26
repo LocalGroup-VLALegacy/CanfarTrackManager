@@ -14,6 +14,7 @@ import datetime as dt
 import difflib
 import getpass
 import os
+import re
 import statistics
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -30,6 +31,12 @@ INPUT_FILES = S.INPUT_FILES
 
 def current_user() -> str:
     return os.environ.get("skaha_username") or getpass.getuser()
+
+
+def canfar_headless_sessions() -> list[dict]:
+    """The current account's headless sessions (canfar client; imported only when used)."""
+    from canfar.sessions import Session
+    return Session().fetch(kind="headless")
 
 
 def parse_cert_date(text: str | None) -> dt.datetime | None:
@@ -129,6 +136,30 @@ class RunView:
                 "released_at": self.lease.get("released_at"),
                 "can_relaunch": (not running) and bool(owner) and owner == self.user
                                 and bool(self.lease.get("config") or self.heartbeat.get("config"))}
+
+    def controller_session_name(self, name: str) -> bool:
+        """Whether a session name is one of this root's controllers: `tm-ctrl-<run>` from
+        scripts/submit_controller.sh (manual and dashboard relaunches), or `<prefix><tag>-ctrl-<n>`
+        from a handoff (Controller.maybe_handoff)."""
+        base = re.sub(r"[^a-z0-9]", "", self.r.path.name.lower())
+        tag = base[:10] or "run"
+        return name == f"tm-ctrl-{base[:12]}" or bool(re.fullmatch(rf".*{re.escape(tag)}-ctrl-\d+", name or ""))
+
+    def submitted_controllers(self, lister=None) -> list[dict] | None:
+        """This root's controller sessions that are Pending or Running under the current account,
+        other than a lease holder whose heartbeat is stale (a dead or hung one, which a relaunch may
+        take over). A submitted controller is invisible in the run root until it starts and takes the
+        lease, so this is the check against launching a second one. `lister` returns the account's
+        headless sessions (default: the canfar client); None when they cannot be listed."""
+        try:
+            sessions = (lister or canfar_headless_sessions)() or []
+        except Exception:  # no canfar client, no certificate, or the platform is down
+            return None
+        c = self.controller()
+        dead = c["holder"] if not c["running"] else None
+        return [{"id": s.get("id"), "status": s.get("status"), "name": s.get("name")} for s in sessions
+                if s.get("status") in ("Pending", "Running") and self.controller_session_name(s.get("name"))
+                and s.get("id") != dead]
 
     def cert_hours_left(self) -> float | None:
         end = parse_cert_date(self.heartbeat.get("cert_not_after"))

@@ -13,6 +13,13 @@ from trackmanager.store import read_json, write_json  # noqa: E402
 from test_dashboard_model import EBS, make_root  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def no_canfar(monkeypatch):
+    """The dashboard lists the account's sessions before offering a relaunch: never the real platform here."""
+    from trackmanager.dashboard import model
+    monkeypatch.setattr(model, "canfar_headless_sessions", lambda: [])
+
+
 def test_static_page_escapes_and_lists_everything(tmp_path):
     ebs = {**EBS, "x<y": {"stage": "AWAITING_DECISION", "reason": "failed", "detail": "<script>alert(1)</script>"}}
     r = make_root(tmp_path, ebs=ebs)
@@ -106,6 +113,28 @@ def test_relaunch_only_for_the_controller_account(tmp_path, monkeypatch):
     monkeypatch.setenv("skaha_username", "alice")
     d.refresh()
     assert d.relaunch_btn.visible
+
+
+def test_no_relaunch_while_a_controller_is_submitted(tmp_path, monkeypatch, request):
+    """A submitted controller still Pending in the queue leaves no trace in the run root: the dashboard
+    lists the account's sessions instead of offering a second one (seen live 2026-11-26)."""
+    from trackmanager.dashboard.app import Dashboard
+    r = make_root(tmp_path, hb_age_s=4000, released=True, owner="alice")
+    monkeypatch.setenv("skaha_username", "alice")
+    sessions = [{"id": "p1", "name": "tm-ctrl-run", "status": "Pending"}]
+    d = Dashboard(r.path, refresh_s=0, session_lister=lambda: sessions)
+    assert not d.relaunch_btn.visible and "**p1** (Pending)" in texts(d.alarm_box)
+    d.relaunch()  # a stale click is refused too, without submitting
+    assert "already submitted" in d.relaunch_out.object
+    sessions[0]["status"] = "Failed"
+    d.refresh()
+    assert d.relaunch_btn.visible
+
+    def down():
+        raise RuntimeError("platform down")
+    d.session_lister = down  # sessions cannot be listed: the button stays, with a caution
+    d.refresh()
+    assert d.relaunch_btn.visible and "canfar ps" in texts(d.alarm_box)
 
 
 def test_help_is_built_in(tmp_path):

@@ -116,7 +116,16 @@ account's `canfar` client lists only its own sessions, so a controller under ano
 would treat live workers as lost and submit them again.
 - When the controller has exited, the account it ran as sees **Relaunch controller**. This runs
   `scripts/submit_controller.sh` with the `project.yaml` the controller last used. A headless
-  session takes ~4–6 min to start.
+  session takes ~4–6 min to start, and can wait much longer in the queue when the platform is busy.
+- A controller that is submitted but not started yet leaves no trace in the run root. So before it
+  offers the button, the dashboard lists your sessions (`canfar ps`). While a controller for this
+  run (`tm-ctrl-<run>`, or a handoff successor `…-ctrl-<n>`) is Pending or Running, it shows that
+  session instead of the button. If the list can't be read, the button stays, with a note to check
+  `canfar ps` first.
+- After you delete a controller (`canfar delete`), the dashboard shows it as running until its
+  heartbeat is 3 polls old, and only then offers **Relaunch**. A controller started by hand with
+  `submit_controller.sh` before then finds the lease still held, refuses to start, and ends as
+  Failed. The lease is what keeps two controllers off one run.
 - Everyone else sees who can relaunch it. Their decisions wait in the inbox and are applied when
   the controller runs again.
 - The controller refuses to start under a different account than the previous one. A real
@@ -170,7 +179,7 @@ honours a `setfacl` **write** grant; so far only read grants are verified.
 
 - **Header**: Which run root this is, whether its controller is running (its session, the CADC account it runs as, its cycle), and who you are. 'operator' means your account can send actions; 'read-only' means it cannot write inbox/decisions/.
 - **Refresh**: Read the run root's files again now. The dashboard also refreshes by itself every minute (refresh_s). Nothing is sent to the controller.
-- **Relaunch**: Start the controller again as a headless session (scripts/submit_controller.sh with the project.yaml it last used). Shown only when no controller is running and you are the account it runs as: another account's controller could not see this one's worker sessions and would submit them again. A headless session takes about 4-6 minutes to start.
+- **Relaunch**: Start the controller again as a headless session (scripts/submit_controller.sh with the project.yaml it last used). Shown only when no controller is running and you are the account it runs as: another account's controller could not see this one's worker sessions and would submit them again. Also hidden while a controller for this run is submitted but not yet started (Pending in canfar ps). A headless session takes about 4-6 minutes to start, longer when the platform is busy.
 - **Alarms**: Problems found in the run root's files, most serious first. Red: act now (a dead controller, an expiring certificate, failing archive or Sheets steps, sheet protections removed). Yellow: worth a look. Blue: information.
 
 ### Overview
