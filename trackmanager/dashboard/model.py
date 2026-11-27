@@ -19,6 +19,7 @@ import statistics
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from .. import links
 from .. import states as S
 from ..store import Root, age_s, parse_iso, read_json, read_jsonl
 
@@ -273,10 +274,28 @@ class RunView:
         return items
 
     # ---- tracks ----------------------------------------------------------
+    def download(self, eb: str, st: dict) -> dict | None:
+        """A running download's progress (fetch_worker's progress.json): {bytes, est_bytes, ts, text}."""
+        if st.get("stage") != S.STAGING or st.get("activity") != S.RUNNING or not st.get("link"):
+            return None
+        p = read_json(self.r.stage_logs(eb, st.get("stage_attempt") or 1) / "progress.json") or {}
+        if not p:
+            return {"text": "downloading (starting)"}
+        got, est = (p.get("bytes") or 0) / 1e9, (p.get("est_bytes") or 0) / 1e9
+        text = f"downloading {got:.1f} / {est:.1f} GB ({100 * got / est:.0f}%)" if est else f"downloading {got:.1f} GB"
+        return {**p, "text": text}
+
+    @property
+    def link_hosts(self) -> list[str]:
+        return list(self.summary.get("link_hosts") or links.DEFAULT_HOSTS)
+
     def tracks(self) -> list[dict]:
         rows = []
         for eb, st in sorted(self.ebs.items(), key=lambda kv: ((kv[1].get("queue_position") or 1e9), kv[0])):
-            rows.append({"eb": eb, **st, "actions": S.actions_for({"eb": eb, **st}, verdicts=not self.sheets_on)})
+            full = read_json(self.r.state(eb), {}) or {} if st.get("stage") == S.STAGING else {}
+            dl = self.download(eb, {**full, **st}) if full else None
+            rows.append({"eb": eb, **st, "progress": dl["text"] if dl else None,
+                         "actions": S.actions_for({"eb": eb, **st}, verdicts=not self.sheets_on)})
         return rows
 
     def stage_counts(self) -> dict:
@@ -326,6 +345,7 @@ class RunView:
                 "manifest": read_json(self.r.manifest(eb)),
                 "archive": read_json(self.r.archive_json(eb)),
                 "events": [e for e in self.events() if e.get("eb") == eb],
+                "download": self.download(eb, st), "link": st.get("link"), "link_ok": links.accepts(st),
                 "actions": S.actions_for(st, verdicts=not self.sheets_on) if st else []}
 
     # ---- jobs ------------------------------------------------------------

@@ -201,6 +201,8 @@ honours a `setfacl` **write** grant; so far only read grants are verified.
 - **Refant**: Restart only: antennas the pipeline must not choose as reference antenna, comma separated (ea26,ea10).
 - **Send**: Write the decision to inbox/decisions/. Actions that are hard to undo (skip, needs_manual, reopen, pass, restart) ask for a second press on Confirm.
 - **Confirm**: Send the decision you selected. Press only if the track and action above are right.
+- **Link**: Shown while the track waits for data, or after its download failed (an expired link): paste the download link from NRAO's email. It is hidden as you type and kept only where the controller's account can read it (secrets/links/); the dashboard, logs and status page show only its host and a short hash. The controller starts (or resumes) the download on its next cycle.
+- **Send link**: Write the link to inbox/links/ for the controller (https, an NRAO host). A failed download with a new link is retried; files already downloaded are kept and not fetched again.
 
 ### Jobs
 
@@ -265,6 +267,7 @@ honours a `setfacl` **write** grant; so far only read grants are verified.
 
 - `eb`: The track (execution block): its SDM name, or a short test name.
 - `stage`: Where the track is: DISCOVERED, AWAITING_DATA, STAGING, CALIBRATING, AWAITING_REVIEW, PROMOTING, DONE, AWAITING_DECISION (an operator must decide), NEEDS_MANUAL or SKIPPED.
+- `progress`: A running download: GB on disk so far against the archive's estimate (updated about once a minute by the download session).
 - `activity`: Progress inside a working stage: queued (waiting for a worker slot or a gate), running (a session is working), publishing (QA pages being made readable).
 - `iteration`: Calibration iteration: 1 for the first run, +1 for every RESTART or reopen.
 - `attempt`: Attempt within the iteration: +1 for each automatic or operator retry of a failed run.

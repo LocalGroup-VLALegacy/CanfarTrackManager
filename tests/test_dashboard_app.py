@@ -170,3 +170,36 @@ def test_clicking_a_row_selects_it(tmp_path):
     row = list(d.jobs.value["key"]).index("fail#i1a1")
     Dashboard._pick(d.jobs, SimpleNamespace(row=row), "key", d.log_job)
     assert d.log_job.value == "fail#i1a1"
+
+
+def test_link_box_sends_a_link_and_shows_download_progress(tmp_path):
+    """M6: the link box appears only where the controller takes a link; the field is cleared after
+    sending, and a running download's progress shows in the table and the track detail."""
+    from trackmanager.dashboard.app import Dashboard
+    url = "https://dl-dsoc.nrao.edu/anonymous/7777777/x/"
+    dl = {"stage": "STAGING", "activity": "running", "stage_attempt": 2, "config": "B",
+          "link": {"host": "dl-dsoc.nrao.edu", "sha12": "abcdef012345", "by": "alice", "at": "2026-11-27T00:00:00Z"}}
+    ebs = {**EBS, "dl": dl}
+    r = make_root(tmp_path, ebs=ebs)
+    for eb, st in ebs.items():
+        write_json(r.state(eb), {"eb": eb, "attempt": 1, "iteration": 1, **st})
+    write_json(r.stage_logs("dl", 2) / "progress.json", {"bytes": 4.2e9, "est_bytes": 16.9e9, "start_bytes": 1e9,
+                                                         "ts": "2026-11-27T01:00:00Z"})
+    d = Dashboard(r.path, refresh_s=0)
+    row = d.tracks.value.set_index("eb").loc["dl"]
+    assert row["progress"] == "downloading 4.2 / 16.9 GB (25%)"
+    d.eb_select.value = "dl"
+    assert not d.link_box.visible and "downloading 4.2 / 16.9 GB" in d.track_md.object
+    assert "#abcdef012345" in d.track_md.object
+    d.eb_select.value = "req"
+    assert d.link_box.visible and "archive page" in d.track_md.object
+    d.link.value = "http://not-https.example/x/"
+    d.send_link()
+    assert "Not sent" in d.link_msg.object and d.link.value == "" and not d.written
+    d.link.value = url
+    d.send_link()
+    sent = read_json(r.inbox_links / d.written[-1])
+    assert sent["url"] == url and sent["eb"] == "req" and d.link.value == ""
+    assert "7777777" not in d.link_msg.object
+    d.eb_select.value = "fail"                     # a failed calibration takes no link
+    assert not d.link_box.visible

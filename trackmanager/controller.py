@@ -480,6 +480,7 @@ class Controller:
                                     "access": self.access_status,
                                     "owner": self.owner,
                                     "stale_request_h": self.cfg.dashboard.stale_request_h,
+                                    "link_hosts": list(self.cfg.inputs.fetch.link_hosts),
                                     "ebs": {eb: self.summary_row(st) for eb, st in states.items()}})
         try:
             qa.write_index(self, states)

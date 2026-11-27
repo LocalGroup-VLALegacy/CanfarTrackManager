@@ -67,7 +67,7 @@ if its time is old, the controller is down.{qa}</p>
 <h2>Alarms</h2>{alarms}
 <h2>Needs a person</h2>{_table(view.needs_you(), ["eb", "stage", "item", "who", "detail"])}
 <h2>Tracks by target × config × stage</h2>{_table(counts["rows"], ["target", "config", *counts["stages"], "total"])}
-<h2>Tracks</h2>{_table(tracks, ["eb", "stage", "activity", "iteration", "attempt", "hold", "config", "target",
+<h2>Tracks</h2>{_table(tracks, ["eb", "stage", "activity", "progress", "iteration", "attempt", "hold", "config", "target",
                                  "queue_position", "blocked_by", "updated", "qa", "detail"], links=("qa",))}
 <h2>Calibrate jobs by array config</h2>{_table(view.job_stats(), ["config", "jobs", "finished", "failed", "failure_rate",
                                                                   "failure_classes", "median_wall_h", "max_wall_h"])}

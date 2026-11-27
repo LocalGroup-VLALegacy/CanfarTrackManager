@@ -19,14 +19,14 @@ from pathlib import Path
 import pandas as pd
 import panel as pn
 
-from .. import inbox
+from .. import inbox, links
 from . import help as H
 from .model import RunView, tail
 
 REPO = Path(__file__).resolve().parents[2]
 
 CONFIRM = {"skip", "needs_manual", "reopen", "pass", "restart"}
-TRACK_COLS = ["eb", "stage", "activity", "iteration", "attempt", "hold", "config", "target", "queue_position",
+TRACK_COLS = ["eb", "stage", "activity", "progress", "iteration", "attempt", "hold", "config", "target", "queue_position",
               "blocked_by", "failure_class", "updated", "detail"]
 JOB_COLS = ["key", "eb", "kind", "config", "iteration", "attempt", "status", "outcome", "submitted", "ended",
             "wall_h", "peak_rss_gb", "peak_disk_gb", "exit_code", "platform_status", "verdict", "job_id"]
@@ -122,10 +122,20 @@ class Dashboard:
                             description=P["confirm"])
         self.confirm.on_click(lambda e: self.send(e, confirmed=True))
         self.action_msg = pn.pane.Markdown(sizing_mode="stretch_width")
+        # M6: the download link from NRAO's email (hidden as typed; never shown again)
+        self.link = make(pn.widgets.PasswordInput, name="NRAO download link", width=520,
+                         placeholder="https://… from NRAO's email", description=P["link"])
+        self.send_link_btn = make(pn.widgets.Button, name="Send link", button_type="primary", width=120,
+                                  description=P["send_link"])
+        self.send_link_btn.on_click(self.send_link)
+        self.link_msg = pn.pane.Markdown(sizing_mode="stretch_width")
+        self.link_box = pn.Column(heading("Download link", "link"),
+                                  pn.Row(self.link, self.send_link_btn, tip(P["send_link"])), self.link_msg,
+                                  visible=False, sizing_mode="stretch_width")
         self.actions_box = pn.Column(heading("Act on this track", "actions"), pn.Row(self.action, self.notes),
                                      self.action_help, self.refant, self.flags,
                                      pn.Row(self.submit, tip(P["send"]), self.confirm), self.action_msg,
-                                     sizing_mode="stretch_width")
+                                     self.link_box, sizing_mode="stretch_width")
 
         # jobs
         jf = P["job_filters"]
@@ -270,6 +280,17 @@ class Dashboard:
                + f"  \n{html.escape(str(st.get('detail') or ''))}"]
         if st.get("blocked_by"):
             out.append(f"Queue position {st.get('queue_position')}, blocked by: {st['blocked_by']}")
+        if st.get("stage") == "AWAITING_DATA":
+            arc = st.get("archive_url") or (d["archive"] or {}).get("archive_url")
+            req = (f"requested {st['requested_at']} by {st.get('requested_by', '?')}"
+                   if st.get("request_state") == "requested" else "not requested yet")
+            out.append(f"Data: {req}" + (f" · [archive page]({arc})" if arc else "")
+                       + f" · estimated {st.get('est_size_gb') or (d['archive'] or {}).get('est_size_gb') or '?'} GB")
+        if d.get("link"):
+            ln = d["link"]
+            out.append(f"Download link from {ln.get('by')} at {ln.get('at')} ({ln.get('host')} #{ln.get('sha12')})")
+        if d.get("download"):
+            out.append(f"**{d['download']['text']}**" + (f" (as of {d['download']['ts']})" if d["download"].get("ts") else ""))
         for it in reversed(d["iterations"]):
             n = it["iteration"]
             rv = it["review"] or {}
@@ -295,7 +316,26 @@ class Dashboard:
         self.action.options = d["actions"]
         self.action.value = keep if keep in d["actions"] else (d["actions"][0] if d["actions"] else None)
         self.confirm.visible = False
+        self.link_box.visible = bool(d.get("link_ok")) and self.view.can_write
         self._restart_inputs()
+
+    def send_link(self, event=None):
+        eb, url = self.eb_select.value, (self.link.value or "").strip()
+        if not (eb and url):
+            self.link_msg.object = "Paste the link from NRAO's email first."
+            return
+        try:
+            path = links.write_link(self.root, eb, url, hosts=self.view.link_hosts)
+        except (OSError, ValueError) as e:
+            self.link_msg.object = f"Not sent: {html.escape(str(e))}"   # the reason names no part of the link
+            return
+        finally:
+            self.link.value = ""
+        self.written.append(path.name)
+        c = self.view.controller()
+        when = "on its next cycle" if c["running"] else "when the controller runs again"
+        self.link_msg.object = f"Sent `{path.name}`: the controller starts the download {when}."
+        self.refresh()
 
     def _restart_inputs(self):
         a = self.action.value

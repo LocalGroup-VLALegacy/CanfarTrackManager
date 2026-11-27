@@ -59,6 +59,12 @@ PARTS = {
     "send": "Write the decision to inbox/decisions/. Actions that are hard to undo (skip, needs_manual, reopen, "
             "pass, restart) ask for a second press on Confirm.",
     "confirm": "Send the decision you selected. Press only if the track and action above are right.",
+    "link": "Shown while the track waits for data, or after its download failed (an expired link): paste the "
+            "download link from NRAO's email. It is hidden as you type and kept only where the controller's "
+            "account can read it (secrets/links/); the dashboard, logs and status page show only its host and a "
+            "short hash. The controller starts (or resumes) the download on its next cycle.",
+    "send_link": "Write the link to inbox/links/ for the controller (https, an NRAO host). A failed download "
+                 "with a new link is retried; files already downloaded are kept and not fetched again.",
     "jobs": "Every session the controller submitted (calibrate and staging workers, and controllers), newest "
             "first. Type under a column header to filter (e.g. part of an EB name under 'eb'); click a row to "
             "show that job's logs below.",
@@ -80,6 +86,8 @@ COLUMNS = {
     "eb": "The track (execution block): its SDM name, or a short test name.",
     "stage": "Where the track is: DISCOVERED, AWAITING_DATA, STAGING, CALIBRATING, AWAITING_REVIEW, PROMOTING, "
              "DONE, AWAITING_DECISION (an operator must decide), NEEDS_MANUAL or SKIPPED.",
+    "progress": "A running download: GB on disk so far against the archive's estimate (updated about once a "
+                "minute by the download session).",
     "activity": "Progress inside a working stage: queued (waiting for a worker slot or a gate), running (a "
                 "session is working), publishing (QA pages being made readable).",
     "iteration": "Calibration iteration: 1 for the first run, +1 for every RESTART or reopen.",
@@ -205,7 +213,7 @@ TABS = [
     ("Header and alarms", ["header", "refresh", "relaunch", "alarms"]),
     ("Overview", ["overview", "needs_you", "counts"]),
     ("Tracks", ["tracks", "track_select", "track_detail", "events", "actions", "action_select", "notes", "flags",
-                "refant", "send", "confirm"]),
+                "refant", "send", "confirm", "link", "send_link"]),
     ("Jobs", ["jobs", "job_filters", "stats", "logs"]),
     ("Inbox", ["pending", "recent"]),
 ]
