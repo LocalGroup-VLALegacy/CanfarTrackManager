@@ -89,6 +89,11 @@ class RunView:
         return None if not stamp else (self.now - parse_iso(stamp)).total_seconds()
 
     @property
+    def stale_request_h(self) -> float:
+        """dashboard.stale_request_h, as the controller last wrote it into summary.json."""
+        return float(self.summary.get("stale_request_h") or STALE_REQUEST_H)
+
+    @property
     def poll_s(self) -> float:
         return float(self.heartbeat.get("poll_s") or DEFAULT_POLL_S)
 
@@ -208,6 +213,11 @@ class RunView:
         if w.get("orphans"):
             out.append({"level": "warn", "kind": "workers",
                         "message": f"orphan worker sessions take slots: {', '.join(w['orphans'])}"})
+        stale = [i for i in self.needs_you() if i["item"] == "stale_request"]
+        if stale:
+            out.append({"level": "warn", "kind": "stale_request",
+                        "message": f"{len(stale)} data request(s) older than {self.stale_request_h:g} h with no link: "
+                                   + ", ".join(i["eb"] for i in stale[:3]) + (" …" if len(stale) > 3 else "")})
         disk_blocked = [eb for eb, st in self.ebs.items() if str(st.get("blocked_by") or "").startswith("disk")]
         if disk_blocked:
             out.append({"level": "warn", "kind": "disk",
@@ -235,7 +245,7 @@ class RunView:
                 req = st.get("request_state")
                 if req == "requested":
                     a = self.age(st.get("requested_at"))
-                    if a is not None and a > STALE_REQUEST_H * 3600:
+                    if a is not None and a > self.stale_request_h * 3600:
                         items.append({"eb": eb, "item": "stale_request", "who": "operator",
                                       "detail": f"requested {a / 3600:.0f} h ago and no link yet"})
                 else:

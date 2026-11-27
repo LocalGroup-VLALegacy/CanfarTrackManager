@@ -136,6 +136,8 @@ COLUMNS = {
 
 # ---- alarms (the `kind` of each) ------------------------------------------------------------
 ALARMS = {
+    "stale_request": "Data requests with no download link after dashboard.stale_request_h (default 48 h). "
+                     "The tracks are in Needs you.",
     "heartbeat": "The controller's heartbeat is older than 3 polls and it did not release the lease: it died "
                  "or hangs. Its account can relaunch it (the new one takes over the stale lease).",
     "controller": "No controller is running. Blue if it finished normally; yellow when decisions are waiting "
@@ -160,9 +162,10 @@ NEEDS = {
     "failed": "A run failed and auto-retry is used up. Look at the job's logs, then retry, skip or needs_manual.",
     "preflight_failed": "A field matches neither the target nor the calibrator cfgs. Fix the cfgs, then recheck.",
     "skip_candidate": "Preflight flagged the EB as short, tiny or calibrators-only. include to calibrate it, or skip.",
-    "request_data": "Request the SDM from the NRAO archive (the link is in the detail); the download follows "
-                    "the link you paste (M6).",
-    "stale_request": "Data was requested over 48 h ago and no link has arrived.",
+    "request_data": "Request the SDM from the NRAO archive (the archive page is in the detail), then send "
+                    "requested. When NRAO's email arrives, paste its download link; the download starts by itself.",
+    "stale_request": "Data was requested longer ago than dashboard.stale_request_h (default 48 h) and no link "
+                     "has arrived. Check the email from NRAO, or request again and send requested again.",
     "needs_manual": "An operator marked it as needing work outside the workflow; the controller no longer acts on it.",
     "reviewer_hold": "The reviewer chose MANUAL REVIEW or HELP REQUESTED; the track waits for an operator. "
                      "A later COMPLETE or RESTART in the flag sheet (or release here) clears it.",
@@ -181,6 +184,8 @@ ACTIONS = {
              "is repeated). Use after fixing the cause.",
     "recheck": "Run preflight again after fixing the pipeline cfgs.",
     "include": "Calibrate a skip candidate anyway (short, tiny or calibrators-only EB).",
+    "requested": "Record that you requested this track's SDM at NRAO. Starts the stale-request clock; send it "
+                 "again after a re-request (e.g. an expired link) to restart the clock. No stage change.",
     "skip": "Stop working on this track for good (stage SKIPPED). Asks for confirmation.",
     "needs_manual": "Hand the track over to work outside the workflow (stage NEEDS_MANUAL); the controller stops "
                     "acting on it. Asks for confirmation.",

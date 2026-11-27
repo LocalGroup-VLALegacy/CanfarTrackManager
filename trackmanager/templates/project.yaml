@@ -61,6 +61,7 @@ qa:
 dashboard:                                  # M5, docs/dashboard.md
   viewers_group: null                       # CADC group with read-only dashboard access (not qa.group)
   refresh_s: 60
+  stale_request_h: 48                       # M6: alarm when a requested SDM has no link after this
 
 review:
   enabled: true                             # false: a verified run goes straight to PROMOTING

@@ -478,6 +478,7 @@ class Controller:
                                     "status_url": qa.qa_url(self, self.r.path / "status.html"),
                                     "access": self.access_status,
                                     "owner": self.owner,
+                                    "stale_request_h": self.cfg.dashboard.stale_request_h,
                                     "ebs": {eb: self.summary_row(st) for eb, st in states.items()}})
         try:
             qa.write_index(self, states)

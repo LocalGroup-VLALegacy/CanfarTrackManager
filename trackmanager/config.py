@@ -128,6 +128,7 @@ class QaCfg:
 class DashboardCfg:                     # M5 (docs/dashboard.md)
     viewers_group: str | None = None    # CADC group with read-only dashboard access (not qa.group)
     refresh_s: int = 60
+    stale_request_h: float = 48         # M6: a requested SDM with no link after this raises an alarm
 
 
 @dc.dataclass

@@ -50,7 +50,8 @@ CONTROLLER, OPERATOR, REVIEWER = "controller", "operator", "reviewer"
 REVIEW_ACTIONS = ("pass", "restart", "manual_review", "help_requested")
 INPUT_FILES = ("manual_flagging.txt", "refant_ignore.txt")  # what a restart may carry
 # Operator actions (inbox/decisions; trackmanager/decide.py and the dashboard write them).
-OPERATOR_ACTIONS = ("retry", "recheck", "include", "skip", "needs_manual", "hold", "release", "reopen")
+OPERATOR_ACTIONS = ("retry", "recheck", "include", "skip", "needs_manual", "hold", "release", "reopen",
+                    "requested")  # requested: the SDM was requested at NRAO (starts the stale-request clock)
 ACTIONS = OPERATOR_ACTIONS + REVIEW_ACTIONS
 
 
@@ -172,7 +173,7 @@ def actions_for(st: dict, verdicts: bool = True) -> list[str]:
             out.append("include")
         out += ["skip", "needs_manual"]
     elif stage == AWAITING_DATA:
-        out.append("skip")
+        out += ["requested", "skip"]  # requested again resets the clock (a re-request)
     elif stage == AWAITING_REVIEW and verdicts:
         out += list(REVIEW_ACTIONS)
     elif stage == DONE:
