@@ -27,7 +27,7 @@ is what gives other members access.
 | Group | Setting | Gets |
 |---|---|---|
 | Operators | `project.group` (e.g. `VVINGS`) | read on the whole run root; write on `inbox/decisions/` (dashboard actions); write elsewhere too, so a second operator can run the controller if the owner hands over (see below) |
-| Viewers | `dashboard.viewers_group` (e.g. `VVINGS-view`) | read on `state/`, `jobs/`, `controller/`, `tracks/`, `archive/`, `reports/`, `config/`, `events.jsonl`, `status.html`, `project.yaml` and the QA and science folders; **nothing** under `inbox/` (decisions and, from M6, NRAO links) or the secrets folder |
+| Viewers | `dashboard.viewers_group` (e.g. `VVINGS-view`) | read on `state/`, `jobs/`, `controller/`, `tracks/`, `archive/`, `reports/`, `config/`, `events.jsonl`, `status.html`, `project.yaml` and the QA and science folders; **nothing** under `inbox/` (decisions and NRAO links) or the secrets folder |
 
 Reviewers in `qa.group` are a third group, with read on the QA pages only (`docs/qa_access.md`).
 The viewers group must be a different group, since viewers can read `tracks/`.
@@ -152,8 +152,6 @@ writes one by hand.
 
 - Per-SPW flag-fraction trends need the calibrate worker to record flag percentages from weblog
   stage 3. They are not shown.
-- The stale-request alarm (`AWAITING_DATA` requested > 48 h) is built and tested, but no track
-  reaches `requested` until M6.
 - The second-account checks below.
 
 ## Check it with other accounts (needs one CADC account in each group)
