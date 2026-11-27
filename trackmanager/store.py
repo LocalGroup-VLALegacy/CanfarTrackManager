@@ -127,6 +127,16 @@ class Root:
     def inbox_archive(self) -> Path:
         return self.path / "inbox" / "archive"
 
+    @property
+    def inbox_links(self) -> Path:
+        """M6: pasted NRAO download links (operators only; access.py gives viewers nothing under inbox/)."""
+        return self.path / "inbox" / "links"
+
+    def secret_link(self, eb: str) -> Path:
+        """Where the controller keeps an EB's download link once applied (mode 600, owner only):
+        never in state/ or tracks/, which viewers read."""
+        return self.path / "secrets" / "links" / f"{eb}.json"
+
     def track(self, eb: str) -> Path:
         return self.path / "tracks" / eb
 

@@ -71,7 +71,7 @@ from pathlib import Path
 
 from . import access, archive
 from . import config as projconfig
-from . import disk, inbox, qa, scheduler, sheets_bridge
+from . import disk, inbox, links, qa, scheduler, sheets_bridge
 from . import jobs as joblog
 from . import states as S
 from .stages import calibrate, discover, promote, qa_publish, stage_local
@@ -364,6 +364,7 @@ class Controller:
         if self.bridge:
             self.bridge.ingest()  # sign-ups; verdicts -> inbox/, applied just below
         inbox.apply(self)
+        links.apply(self)  # M6: pasted NRAO links (after decisions, so a same-cycle skip wins)
         states = {eb: self.load_state(eb) for eb in self.track_ids()}
         for st in states.values():
             handler = HANDLERS.get((st["stage"], st.get("activity"))) or HANDLERS.get(st["stage"])

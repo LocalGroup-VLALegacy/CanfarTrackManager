@@ -14,6 +14,10 @@ inputs:
   source: arc_path                          # nrao_link | arc_path (SDM directory or NRAO tar)
   eb_list: archive                          # archive | file:<csv>
   arc_dir: null                             # arc_path + archive tracks: <arc_dir>/<SDM> (directory) or <SDM>.tar
+  fetch:                                    # nrao_link downloads (M6, docs/ingest.md)
+    link_hosts: [nrao.edu]                  # a pasted link must be https on one of these (suffix match)
+    limit_rate: null                        # wget --limit-rate, e.g. 20m
+    max_attempts: 20                        # resumed download attempts per link while each one adds bytes
 
 archive:                                    # (M2)
   tap_url: https://data-query.nrao.edu/tap
