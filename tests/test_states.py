@@ -62,16 +62,10 @@ def test_failable_stages_are_the_working_stages():
         S.check(S.AWAITING_DECISION, stage)
 
 
-def test_pending_edges_are_exactly_the_ones_without_a_handler_yet():
-    """M3 wrote stage_local, so STAGING and its retry edge have handlers. The edges out of
-    AWAITING_DATA (the pasted link and the skip) wait for M6, and so does reopening an nrao_link
-    track (it can only reach DONE once fetch_raw exists)."""
-    pending = {(f, t): e.pending for f, t, e in S.edges() if e.pending}
-    assert pending == {(S.AWAITING_DATA, S.STAGING): "M6", (S.AWAITING_DATA, S.SKIPPED): "M6",
-                       (S.DONE, S.AWAITING_DATA): "M6"}
-    for frm, to, e in S.edges():
-        if S.DISCOVERED in (frm, to) or S.STAGING in (frm, to) and frm != S.AWAITING_DATA:
-            assert not e.pending, (frm, to)
+def test_no_edge_is_pending():
+    """M6 wrote the last handlers (the pasted link, skip at AWAITING_DATA, reopening an nrao_link
+    track), so every edge of the table runs and tests/test_zz_edge_coverage.py checks them all."""
+    assert not [(f, t, e.pending) for f, t, e in S.edges() if e.pending]
 
 
 def test_activities():

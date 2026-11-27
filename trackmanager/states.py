@@ -59,7 +59,7 @@ ACTIONS = OPERATOR_ACTIONS + REVIEW_ACTIONS
 class Edge:
     actor: str
     note: str = ""
-    pending: str | None = None  # milestone that writes the handler (M6)
+    pending: str | None = None  # milestone that writes the handler (none since M6)
 
 
 def _e(actor, note="", pending=None):
@@ -73,8 +73,8 @@ TRANSITIONS: dict[str, dict[str, Edge]] = {
         AWAITING_DECISION: _e(CONTROLLER, "reason skip_candidate or preflight_failed"),
     },
     AWAITING_DATA: {
-        STAGING: _e(OPERATOR, "link pasted into the dashboard", "M6"),
-        SKIPPED: _e(OPERATOR, "operator skips the request", "M6"),
+        STAGING: _e(OPERATOR, "download link pasted (links.py)"),
+        SKIPPED: _e(OPERATOR, "operator skips the request"),
     },
     STAGING: {
         CALIBRATING: _e(CONTROLLER, "raw data verified"),
@@ -106,7 +106,7 @@ TRANSITIONS: dict[str, dict[str, Edge]] = {
         # operator `reopen` (reopen.py), e.g. after a COMPLETE set by mistake: iteration + 1
         STAGING: _e(OPERATOR, "reopen: raw data deleted at DONE, staged again from /arc"),
         CALIBRATING: _e(OPERATOR, "reopen: raw data still on disk, or no input to stage"),
-        AWAITING_DATA: _e(OPERATOR, "reopen: nrao_link source, data requested again", "M6"),
+        AWAITING_DATA: _e(OPERATOR, "reopen: nrao_link source, data requested again"),
     },
     NEEDS_MANUAL: {},
     SKIPPED: {},

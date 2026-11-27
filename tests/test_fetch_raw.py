@@ -17,7 +17,7 @@ from test_fake_backend import controller
 from test_stages import decide, events
 from trackmanager import links, sdm as sdmlib
 from trackmanager.backend import FakeBackend
-from trackmanager.store import read_json, read_jsonl
+from trackmanager.store import read_json, read_jsonl, write_json
 
 pytestmark = pytest.mark.skipif(shutil.which("wget") is None, reason="needs wget")
 
@@ -164,3 +164,31 @@ def test_skip_while_waiting_for_data(tmp_path):
     decide(root, EB, "skip")
     run(cfg, root, 1)
     assert state(root)["stage"] == "SKIPPED"
+
+
+def test_reopen_of_a_done_nrao_track_requests_the_data_again(tmp_path):
+    """DONE -> AWAITING_DATA: raw data is deleted at DONE, so a reopened nrao_link track needs a new
+    request and a new link; the old manifest is kept aside and the old link dropped."""
+    cfg, root, srv = project(tmp_path)                      # review off: the placeholder run goes to DONE
+    to_awaiting_data(cfg, root)
+    st = state(root)                                        # placeholder calibration: 1 s, not 60
+    write_json(root / "state" / f"{EB}.json", {**st, "spec": {**st["spec"], "sleep_s": 1}})
+    with FakeNrao(srv) as nrao:
+        links.write_link(root, EB, nrao.url(f"anonymous/{TOKEN}/{EB}/"), hosts=["127.0.0.1"])
+        run(cfg, root, 20)
+        st = state(root)
+        assert st["stage"] == "DONE", st["detail"]
+        assert not (root / "tracks" / EB / "raw").exists() or not any((root / "tracks" / EB / "raw").iterdir())
+        decide(root, EB, "reopen", "--notes", "completed by mistake")
+        run(cfg, root, 1)
+        st = state(root)
+        assert (st["stage"], st["request_state"], st["iteration"]) == ("AWAITING_DATA", "needs_request", 2)
+        assert "link" not in st and st["reopened"][-1]["link_before"]["host"] == "127.0.0.1"
+        assert not (root / "tracks" / EB / "stage" / "manifest.json").exists()
+        assert st["reopened"][-1]["manifest_before"]
+        links.write_link(root, EB, nrao.url(f"anonymous/{TOKEN}/{EB}/") + "?2", hosts=["127.0.0.1"])
+        run(cfg, root, 20)
+    st = state(root)
+    assert st["stage"] == "DONE" and st["iteration"] == 2 and st["stage_attempt"] == 2, st["detail"]
+    path = [(e["from"], e["to"]) for e in events(root) if e["eb"] == EB and e["from"] != e["to"]]
+    assert ("DONE", "AWAITING_DATA") in path and path.count(("AWAITING_DATA", "STAGING")) == 2
