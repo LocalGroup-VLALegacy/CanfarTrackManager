@@ -118,7 +118,14 @@ def check_manifest(ctl, st, att):
     return man, list(man.get("problems") or ["manifest not ok"])
 
 
-def verify(ctl, st, att):
+def default_retry(ctl, st, att, k) -> bool:
+    """A staging attempt with no manifest is retried automatically up to controller.auto_retry times."""
+    return k <= ctl.cfg.controller.auto_retry
+
+
+def verify(ctl, st, att, retry_ok=default_retry):
+    """`retry_ok(ctl, st, att, k)` decides whether an attempt that left no manifest is retried
+    automatically (stages/fetch_raw.py resumes downloads that made progress)."""
     eb, k = st["eb"], st.get("stage_attempt", 0)
     a = attempt_ref(ctl, st)
     run = read_json(a.logs / "run.json") or {}
@@ -146,7 +153,7 @@ def verify(ctl, st, att):
     if man is not None:      # a verdict about the data: retrying would give the same answer
         return ctl.fail(st, f"staging attempt {k}: {'; '.join(problems)}", fclass)
     live_same_name = any(s["status"] in LIVE for s in ctl.by_name(att["name"]))
-    if k <= ctl.cfg.controller.auto_retry and not live_same_name:
+    if not live_same_name and retry_ok(ctl, st, att, k):
         ctl.set_activity(st, S.QUEUED, f"staging attempt {k} {fclass}; automatic retry")
     else:
         ctl.fail(st, f"staging attempt {k} {fclass}; operator decision needed", fclass)

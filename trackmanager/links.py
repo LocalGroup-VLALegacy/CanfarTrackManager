@@ -21,12 +21,13 @@ DEFAULT_HOSTS = ("nrao.edu",)
 
 
 def check_url(url: str, hosts=DEFAULT_HOSTS) -> str | None:
-    """None if `url` is acceptable as a download link, else why not."""
+    """None if `url` is acceptable as a download link, else why not. (TM_TEST_HTTP_LINKS=1 lets the
+    tests' local server use plain http; the host check still applies.)"""
     url = url or ""
     if not url or any(c.isspace() for c in url) or any(c in url for c in "\"'<>`"):
         return "empty, or contains spaces or quotes"
     u = urlsplit(url)
-    if u.scheme != "https":
+    if u.scheme != "https" and not (u.scheme == "http" and os.environ.get("TM_TEST_HTTP_LINKS") == "1"):
         return "not an https link"
     host = (u.hostname or "").lower()
     if not any(host == h or host.endswith("." + h) for h in hosts):

@@ -53,6 +53,7 @@ class FetchCfg:                         # M6, docs/ingest.md
     link_hosts: list = dc.field(default_factory=lambda: ["nrao.edu"])  # a pasted link's host must end with one
     limit_rate: str | None = None       # wget --limit-rate, e.g. "20m" (also used to slow a test download)
     max_attempts: int = 20              # download attempts per link while each one adds bytes (auto-resume)
+    progress_s: float = 60              # how often the worker records bytes downloaded (progress.json)
 
 
 @dc.dataclass

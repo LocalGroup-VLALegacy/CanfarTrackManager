@@ -27,6 +27,7 @@ import os
 import re
 import resource
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -38,6 +39,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # run by path,
 from trackmanager.stage_worker import Fail, iso, verify, write_atomic  # noqa: E402
 
 REFUSED = {401: "unauthorized", 403: "forbidden", 404: "not found", 410: "gone"}
+
+
+class Terminated(Exception):
+    """SIGTERM (the session is being deleted): record progress and exit as resumable."""
+
+
+def on_term(*_):
+    raise Terminated()
 
 
 class Redactor:
@@ -160,6 +169,8 @@ def main():
         while not stop.wait(float(env.get("PROGRESS_S") or 60)):
             write_progress()
 
+    signal.signal(signal.SIGTERM, on_term)
+    wget = None
     try:
         if mode == "fail":
             say("simulated failure")
@@ -207,8 +218,8 @@ def main():
             target = url if url.endswith("/") else url + "/"   # wget -r recurses into the folder form
             say("wget " + " ".join(cmd[1:]) + " <link>")
             threading.Thread(target=ticker, daemon=True).start()
-            p = subprocess.Popen(cmd + [target], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                 bufsize=1)
+            wget = p = subprocess.Popen(cmd + [target], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                        text=True, bufsize=1)
             for line in p.stdout:
                 say("wget: " + line.rstrip())
             rc = p.wait()
@@ -251,6 +262,12 @@ def main():
         write_atomic(manifest, man)
         say("manifest.json written: " + ("ok" if not problems else "; ".join(problems)))
         run.update(sdm_bytes=man.get("bytes"))
+        return code
+    except Terminated:
+        if wget and wget.poll() is None:
+            wget.terminate()
+        say("terminated (SIGTERM); a later attempt resumes the download")
+        code = 10
         return code
     finally:
         stop.set()
