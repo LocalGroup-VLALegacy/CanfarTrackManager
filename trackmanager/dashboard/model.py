@@ -248,7 +248,8 @@ class RunView:
                     a = self.age(st.get("requested_at"))
                     if a is not None and a > self.stale_request_h * 3600:
                         items.append({"eb": eb, "item": "stale_request", "who": "operator",
-                                      "detail": f"requested {a / 3600:.0f} h ago and no link yet"})
+                                      "detail": f"requested {a / 3600:.0f} h ago and no link yet" if a >= 3600
+                                      else f"requested {a / 60:.0f} min ago and no link yet"})
                 else:
                     items.append({"eb": eb, "item": "request_data", "who": "operator",
                                   "detail": f"request the SDM from the NRAO archive: {st.get('archive_url') or '(no archive URL)'}"})
