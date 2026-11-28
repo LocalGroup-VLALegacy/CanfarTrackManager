@@ -255,3 +255,18 @@ def test_one_link_for_several_ebs_from_the_overview(tmp_path, monkeypatch):
     d.link.value = url
     d.send_link()                                         # unreadable from here: the controller decides
     assert len(d.written) == n + 1 and "could not be read from here" in d.link_msg.object
+
+
+def test_the_refresh_timer_runs_in_the_browser(tmp_path):
+    """The periodic refresh is a browser-side Ticker whose ticks reach Python like a click: a kernel-side
+    periodic callback (pn.state.add_periodic_callback) stalls the page's widgets in a notebook."""
+    from trackmanager.dashboard import app
+    r = make_root(tmp_path, ebs=EBS)
+    d = app.Dashboard(r.path, refresh_s=60).start_refresh()
+    assert isinstance(d._periodic, app.Ticker) and d._periodic in d.layout.objects
+    assert d._periodic.period_s == 60
+    calls = []
+    d.refresh = lambda: calls.append(1)
+    d._periodic.ticks += 1
+    assert calls == [1]
+    assert app.Dashboard(r.path, refresh_s=0).start_refresh()._periodic is None

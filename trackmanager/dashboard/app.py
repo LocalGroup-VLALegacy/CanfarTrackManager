@@ -18,6 +18,12 @@ from pathlib import Path
 
 import pandas as pd
 import panel as pn
+import param
+
+try:
+    from panel.custom import JSComponent
+except ImportError:          # older panel: fall back to a kernel-side timer
+    JSComponent = None
 
 from .. import inbox, links
 from . import help as H
@@ -44,6 +50,23 @@ def frame(rows, cols=None) -> pd.DataFrame:
                 df[c] = None
         df = df[cols]
     return df.astype(object).where(df.notna(), "")
+
+
+if JSComponent is not None:
+    class Ticker(JSComponent):
+        """A timer in the browser: `ticks` goes up every `period_s` seconds and reaches Python the way
+        a click does, so the dashboard refreshes with no timer in the kernel. (In a notebook,
+        pn.state.add_periodic_callback runs as a task outside the page's document, and while it runs
+        every 60 s the page's buttons and menus stop reaching Python.)"""
+        period_s = param.Number(default=60, bounds=(1, None))
+        ticks = param.Integer(default=0)
+        _esm = """
+        export function render({ model }) {
+          const id = setInterval(() => { model.ticks = model.ticks + 1 }, model.period_s * 1000)
+          model.on('remove', () => clearInterval(id))
+          return document.createElement('span')
+        }
+        """
 
 
 def make(cls, **kw):
@@ -486,8 +509,14 @@ class Dashboard:
 
     # ---- run -------------------------------------------------------------
     def start_refresh(self):
+        """Refresh every refresh_s seconds, driven from the browser (Ticker) where panel has it."""
         if self._periodic is None and self.refresh_s:
-            self._periodic = pn.state.add_periodic_callback(self.refresh, period=int(self.refresh_s * 1000))
+            if JSComponent is not None:
+                self._periodic = Ticker(period_s=self.refresh_s, width=0, height=0, margin=0)
+                self._periodic.param.watch(lambda e: self.refresh(), "ticks")
+                self.layout.append(self._periodic)
+            else:
+                self._periodic = pn.state.add_periodic_callback(self.refresh, period=int(self.refresh_s * 1000))
         return self
 
     def panel(self):
