@@ -9,6 +9,11 @@ write run.json on exit and the manifest last.
 The link is a secret (trackmanager/links.py). It is read from LINK_FILE (secrets/links/<EB>.json,
 owner only) and never written anywhere else: wget's output is redacted before it reaches the log.
 
+One link can hold several EBs (trackmanager/nrao_bundle.py). The link file then also names `rel`,
+this SDM's folder under the link (e.g. 20A-346/observation.59436.4399/<SDM>/), and only that
+folder is downloaded. When the link has a SHA1SUMS, every file of the SDM is checked against it;
+a file that fails is deleted, and the attempt ends as incomplete so the next one fetches it again.
+
 Resuming: wget runs with --continue into raw/.partial/dl/, which is never deleted between
 attempts; complete files are skipped and a partial one continues where it stopped. A download
 cut short (session killed, network error) writes no manifest, so the controller treats it as
@@ -16,7 +21,8 @@ retryable (stages/fetch_raw.py resumes it automatically while attempts add bytes
 in the attempt's log folder holds the bytes on disk, updated every PROGRESS_S seconds.
 
 Environment: TM_ROOT, EB, ATTEMPT, LINK_FILE; optional EXPECT_SDM, EST_BYTES, SIZE_TOLERANCE,
-LIMIT_RATE (wget --limit-rate), PROGRESS_S (default 60), MODE (ok | fail | no_result).
+LIMIT_RATE (wget --limit-rate), PROGRESS_S (default 60), CHECKSUMS (default 1; 0 skips the SHA1SUMS
+check), MODE (ok | fail | no_result).
 Exit codes: 0 ok, 3 lock held, 10 download incomplete (no manifest: retryable), 11 SDM invalid,
 12 size outside the tolerance, 13 link refused by the server, 1 anything else.
 """
@@ -36,6 +42,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # run by path, not -m
+from trackmanager import nrao_bundle  # noqa: E402
 from trackmanager.stage_worker import Fail, iso, verify, write_atomic  # noqa: E402
 
 REFUSED = {401: "unauthorized", 403: "forbidden", 404: "not found", 410: "gone"}
@@ -104,6 +111,36 @@ def clean(sdm_path: Path, say) -> None:
         if p.is_file():
             p.unlink()
             say(f"removed stray {p.relative_to(sdm_path)}")
+
+
+def check_sums(url: str, rel: str, sdm_path: Path, say) -> int | None:
+    """Check the SDM's files against the link's SHA1SUMS. The number checked; None when the link has
+    no SHA1SUMS or it lists none of this SDM's files. Fail(10) when a file is missing or wrong (the
+    wrong ones are deleted, so the next attempt downloads them again)."""
+    try:
+        sums = nrao_bundle.sums_for(nrao_bundle.parse_sha1sums(
+            nrao_bundle.get(nrao_bundle.folder(url) + "SHA1SUMS").decode("utf-8", "replace")), rel)
+    except nrao_bundle.LinkError as e:
+        say(f"no SHA1SUMS for the link ({e}); checksums not checked")
+        return None
+    if not sums:
+        say("SHA1SUMS lists none of this SDM's files; checksums not checked")
+        return None
+    say(f"checking {len(sums)} files against SHA1SUMS")
+    missing, bad = [], []
+    for name, want in sorted(sums.items()):
+        f = sdm_path / name
+        if not f.is_file():
+            missing.append(name)
+        elif nrao_bundle.sha1(f) != want:
+            bad.append(name)
+            f.unlink()
+    if missing or bad:
+        raise Fail(10, "checksums: " + "; ".join(
+            x for x in (f"{len(missing)} file(s) missing ({', '.join(missing[:5])})" if missing else "",
+                        f"{len(bad)} file(s) wrong and deleted ({', '.join(bad[:5])})" if bad else "") if x)
+            + "; a later attempt downloads them again")
+    return len(sums)
 
 
 def main():
@@ -180,7 +217,8 @@ def main():
             code = 0
             return 0
         try:
-            url = (json.loads(Path(env["LINK_FILE"]).read_text()) or {})["url"]
+            secret = json.loads(Path(env["LINK_FILE"]).read_text()) or {}
+            url, rel = secret["url"], secret.get("rel")
         except (KeyError, OSError, ValueError) as e:
             say(f"no download link readable at LINK_FILE ({type(e).__name__}); a later attempt may find it")
             code = 10
@@ -206,16 +244,21 @@ def main():
             dl.mkdir(parents=True, exist_ok=True)
             progress["start_bytes"] = tree_bytes(dl)
             say(f"{progress['start_bytes'] / 1e9:.3f} GB already in .partial from earlier attempts")
-            status, _ = http_status(url, env.get("LIMIT_RATE"))
+            # rel: this SDM's folder in a link that may hold several; None: download the whole link
+            target = nrao_bundle.folder(url) + rel if rel else (url if url.endswith("/") else url + "/")
+            if rel:
+                say(f"the SDM is at <link>/{rel}")
+            status, _ = http_status(target, env.get("LIMIT_RATE"))
             if status in REFUSED:
                 raise Fail(13, f"link refused (HTTP {status} {REFUSED[status]}): the NRAO link has expired "
                                "or is wrong; request the data again and paste the new link")
             depth = len([p for p in u.path.split("/") if p])
+            if rel:      # keep the SDM's own folder: it lands at dl/<SDM>/
+                depth += len(nrao_bundle.parts(rel)) - 1
             cmd = ["wget", "-r", "-np", "-nH", f"--cut-dirs={depth}", "--reject", "index.html*", "-e", "robots=off",
                    "--continue", "-nv", "--tries=20", "--timeout=120", "--waitretry=30", "-P", str(dl)]
             if env.get("LIMIT_RATE"):
                 cmd.append(f"--limit-rate={env['LIMIT_RATE']}")
-            target = url if url.endswith("/") else url + "/"   # wget -r recurses into the folder form
             say("wget " + " ".join(cmd[1:]) + " <link>")
             threading.Thread(target=ticker, daemon=True).start()
             wget = p = subprocess.Popen(cmd + [target], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -234,6 +277,8 @@ def main():
             if expect and name != expect:
                 raise Fail(11, f"the download holds {name}, the archive says {expect}")
             clean(sdm_path, say)
+            if rel is not None and env.get("CHECKSUMS", "1") != "0":
+                man["sha1_checked"] = check_sums(url, rel, sdm_path, say)
             problems, code = verify(sdm_path, est, float(env.get("SIZE_TOLERANCE") or 0.05), man)
             if rc == 8 and problems:
                 raise Fail(10, f"download incomplete (wget exit 8: a file was refused): {'; '.join(problems)}")
@@ -242,12 +287,12 @@ def main():
                 dest.unlink()
             elif dest.exists():
                 shutil.rmtree(dest)
-            rel = str(sdm_path.relative_to(dl)) if sdm_path != dl else "."
+            in_dl = str(sdm_path.relative_to(dl)) if sdm_path != dl else "."
             if sdm_path == dl:
                 os.replace(dl, dest)
             else:
                 os.replace(sdm_path, dest)
-            write_atomic(back, {"sdm": name, "rel": rel})
+            write_atomic(back, {"sdm": name, "rel": in_dl})
             man.update(sdm=name, sdm_path=str(dest))
             if not problems:
                 back.unlink()

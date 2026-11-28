@@ -54,6 +54,7 @@ class FetchCfg:                         # M6, docs/ingest.md
     limit_rate: str | None = None       # wget --limit-rate, e.g. "20m" (also used to slow a test download)
     max_attempts: int = 20              # download attempts per link while each one adds bytes (auto-resume)
     progress_s: float = 60              # how often the worker records bytes downloaded (progress.json)
+    checksums: bool = True              # check each file against the link's SHA1SUMS when it has one
 
 
 @dc.dataclass

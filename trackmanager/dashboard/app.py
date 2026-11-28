@@ -129,6 +129,16 @@ class Dashboard:
                                   description=P["send_link"])
         self.send_link_btn.on_click(self.send_link)
         self.link_msg = pn.pane.Markdown(sizing_mode="stretch_width")
+        # the same, from the Overview: no track chosen; every EB in the link that waits for data starts
+        self.ov_link = make(pn.widgets.PasswordInput, name="NRAO download link", width=520,
+                            placeholder="https://… from NRAO's email", description=P["link_any"])
+        self.ov_send_link_btn = make(pn.widgets.Button, name="Send link", button_type="primary", width=120,
+                                     description=P["send_link"])
+        self.ov_send_link_btn.on_click(lambda e: self.send_link(e, eb=None))
+        self.ov_link_msg = pn.pane.Markdown(sizing_mode="stretch_width")
+        self.ov_link_box = pn.Column(heading("Paste a download link", "link_any", 3),
+                                     pn.Row(self.ov_link, self.ov_send_link_btn, tip(P["send_link"])),
+                                     self.ov_link_msg, visible=False, sizing_mode="stretch_width")
         self.link_box = pn.Column(heading("Download link", "link"),
                                   pn.Row(self.link, self.send_link_btn, tip(P["send_link"])), self.link_msg,
                                   visible=False, sizing_mode="stretch_width")
@@ -162,7 +172,7 @@ class Dashboard:
 
         self.tabs = pn.Tabs(
             ("Overview", pn.Column(heading("Project", "overview"), self.overview_md,
-                                   heading("Needs you", "needs_you", 3), self.needs,
+                                   heading("Needs you", "needs_you", 3), self.needs, self.ov_link_box,
                                    heading("Tracks by target × config × stage", "counts", 3), self.counts,
                                    sizing_mode="stretch_width")),
             ("Tracks", pn.Column(heading("All tracks", "tracks"), self.tracks,
@@ -222,6 +232,7 @@ class Dashboard:
                 "show here: check `canfar ps` before relaunching.", alert_type="secondary")]
         self.overview_md.object = self._overview_text()
         self.needs.value = frame(v.needs_you(), ["eb", "stage", "item", "who", "detail"])
+        self.ov_link_box.visible = v.can_write and bool(v.link_wanted())
         counts = v.stage_counts()
         self.counts.value = frame(counts["rows"], ["target", "config", *counts["stages"], "total"])
         if "header_tooltips" in self.counts.param:
@@ -319,22 +330,56 @@ class Dashboard:
         self.link_box.visible = bool(d.get("link_ok")) and self.view.can_write
         self._restart_inputs()
 
-    def send_link(self, event=None):
-        eb, url = self.eb_select.value, (self.link.value or "").strip()
-        if not (eb and url):
-            self.link_msg.object = "Paste the link from NRAO's email first."
+    def send_link(self, event=None, eb="track"):
+        """Read what the pasted link holds, then write it for the controller. eb="track": the Tracks
+        tab's box, for the selected track; None: the Overview's box, for whatever the link holds."""
+        field, msg = (self.link, self.link_msg) if eb == "track" else (self.ov_link, self.ov_link_msg)
+        if eb == "track":
+            eb = self.eb_select.value
+        url = (field.value or "").strip()
+        field.value = ""
+        if not url or (field is self.link and not eb):
+            msg.object = "Paste the link from NRAO's email first."
             return
+        why = links.check_url(url, self.view.link_hosts)
+        if why:
+            msg.object = f"Not sent: not a usable download link: {html.escape(why)}"   # names no part of the link
+            return
+        pv = self.view.link_preview(url)
+        rows = pv["rows"]
+        if pv["error"] and pv["refused"]:
+            msg.object = (f"Not sent: NRAO refused the link ({html.escape(pv['error'])}): it has expired or is "
+                          "wrong. Request the data again and paste the new link.")
+            return
+        if not pv["error"]:
+            if not rows:
+                msg.object = "Not sent: the link holds no SDM (no folder with ASDM.xml)."
+                return
+            if eb and eb not in {r["eb"] for r in rows}:
+                msg.object = (f"Not sent: this link holds {', '.join(r['sdm'] for r in rows)}, not `{eb}`. "
+                              "Paste it in the Overview tab, or check the email.")
+                return
+            if not any(r["starts"] for r in rows):
+                msg.object = ("Not sent: no EB in this link is waiting for data: "
+                              + "; ".join(f"`{r['sdm']}` ({r['stage'] or 'not a track here'})" for r in rows))
+                return
         try:
             path = links.write_link(self.root, eb, url, hosts=self.view.link_hosts)
         except (OSError, ValueError) as e:
-            self.link_msg.object = f"Not sent: {html.escape(str(e))}"   # the reason names no part of the link
+            msg.object = f"Not sent: {html.escape(str(e))}"
             return
-        finally:
-            self.link.value = ""
         self.written.append(path.name)
         c = self.view.controller()
         when = "on its next cycle" if c["running"] else "when the controller runs again"
-        self.link_msg.object = f"Sent `{path.name}`: the controller starts the download {when}."
+        if pv["error"]:
+            msg.object = (f"Sent `{path.name}`. The link could not be read from here ({html.escape(pv['error'])}); "
+                          f"the controller reads it {when} and starts every EB in it that waits for data.")
+        else:
+            lines = [f"- `{r['sdm']}`: " + ("**starts**" if r["starts"] else f"not used ({r['stage'] or 'not a track here'})")
+                     for r in rows]
+            msg.object = (f"Sent `{path.name}`. This link holds {len(rows)} EB(s)"
+                          + (" (checked against its SHA1SUMS after download)" if pv.get("sums") else "")
+                          + f"; the controller starts the downloads {when}:\n\n" + "\n".join(lines))
         self.refresh()
 
     def _restart_inputs(self):

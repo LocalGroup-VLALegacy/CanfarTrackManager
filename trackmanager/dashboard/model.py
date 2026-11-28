@@ -19,7 +19,7 @@ import statistics
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from .. import links
+from .. import links, nrao_bundle
 from .. import states as S
 from ..store import Root, age_s, parse_iso, read_json, read_jsonl
 
@@ -289,6 +289,26 @@ class RunView:
     @property
     def link_hosts(self) -> list[str]:
         return list(self.summary.get("link_hosts") or links.DEFAULT_HOSTS)
+
+    def link_wanted(self) -> list[str]:
+        """The tracks a pasted link would start now (links.accepts)."""
+        out = []
+        for eb, row in self.ebs.items():
+            if row.get("stage") in (S.AWAITING_DATA, S.AWAITING_DECISION):
+                if links.accepts(read_json(self.r.state(eb), {}) or None):
+                    out.append(eb)
+        return sorted(out)
+
+    def link_preview(self, url: str, timeout: float = 20) -> dict:
+        """What a pasted link holds and which tracks it would start, read from NRAO before sending:
+        {"rows": [{sdm, eb, stage, starts}], "error": None} or {"rows": [], "error": why,
+        "refused": bool}. Never contains the link."""
+        try:
+            c = nrao_bundle.contents(url, timeout=timeout)
+        except nrao_bundle.LinkError as e:
+            return {"rows": [], "error": str(e), "refused": e.refused}
+        states = [read_json(self.r.state(eb), {}) or None for eb in self.ebs]
+        return {"rows": links.plan(states, c["sdms"]), "error": None, "refused": False, "sums": c["sums"]}
 
     def tracks(self) -> list[dict]:
         rows = []

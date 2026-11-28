@@ -184,6 +184,7 @@ honours a `setfacl` **write** grant; so far only read grants are verified.
 
 - **Overview**: The controller's view of the project: worker slots in use and queued tracks, the disk model, archive and Sheets health, how long the controller's certificate lasts, and the QA home page.
 - **Needs you**: Every track waiting for a person, with what is needed. 'who' says whether an operator or a reviewer has to act. Act on a track from the Tracks tab (or in its flag sheet, for reviewers).
+- **Link any**: Paste a download link from NRAO's email without choosing a track: the link is read, and every EB in it that is waiting for data (AWAITING_DATA, or a failed download) starts downloading. Shown while any track waits for data. The link is kept secret as for a track's link.
 - **Counts**: How many tracks are in each stage, per target and array configuration. '?' means the target or configuration is not known yet (e.g. before preflight).
 
 ### Tracks
@@ -199,8 +200,8 @@ honours a `setfacl` **write** grant; so far only read grants are verified.
 - **Refant**: Restart only: antennas the pipeline must not choose as reference antenna, comma separated (ea26,ea10).
 - **Send**: Write the decision to inbox/decisions/. Actions that are hard to undo (skip, needs_manual, reopen, pass, restart) ask for a second press on Confirm.
 - **Confirm**: Send the decision you selected. Press only if the track and action above are right.
-- **Link**: Shown while the track waits for data, or after its download failed (an expired link): paste the download link from NRAO's email. It is hidden as you type and kept only where the controller's account can read it (secrets/links/); the dashboard, logs and status page show only its host and a short hash. The controller starts (or resumes) the download on its next cycle.
-- **Send link**: Write the link to inbox/links/ for the controller (https, an NRAO host). A failed download with a new link is retried; files already downloaded are kept and not fetched again.
+- **Link**: Shown while the track waits for data, or after its download failed (an expired link): paste the download link from NRAO's email. One NRAO request can cover several EBs, and its link then holds all of them: every EB in the link that is waiting for data starts, not only this one (the link must hold this EB). It is hidden as you type and kept only where the controller's account can read it (secrets/links/); the dashboard, logs and status page show only its host and a short hash. The controller starts (or resumes) the downloads on its next cycle.
+- **Send link**: Read what the link holds (its SHA1SUMS or folder listings at NRAO), say which EBs it starts, and write it to inbox/links/ for the controller (https, an NRAO host). Not sent when it holds no EB waiting for data, or the server refuses it (expired). Each EB downloads only its own SDM, checked against the link's SHA1SUMS. A failed download with a new link is retried; files already downloaded are kept and not fetched again.
 
 ### Jobs
 
@@ -233,7 +234,7 @@ honours a `setfacl` **write** grant; so far only read grants are verified.
 - `failed`: A run failed and auto-retry is used up. Look at the job's logs, then retry, skip or needs_manual.
 - `preflight_failed`: A field matches neither the target nor the calibrator cfgs. Fix the cfgs, then recheck.
 - `skip_candidate`: Preflight flagged the EB as short, tiny or calibrators-only. include to calibrate it, or skip.
-- `request_data`: Request the SDM from the NRAO archive (the archive page is in the detail), then send requested. When NRAO's email arrives, paste its download link; the download starts by itself.
+- `request_data`: Request the SDM from the NRAO archive (the archive page is in the detail), then send requested. When NRAO's email arrives, paste its download link (Overview, or the track's Download link); every EB in the link starts downloading by itself.
 - `stale_request`: Data was requested longer ago than dashboard.stale_request_h (default 48 h) and no link has arrived. Check the email from NRAO, or request again and send requested again.
 - `needs_manual`: An operator marked it as needing work outside the workflow; the controller no longer acts on it.
 - `reviewer_hold`: The reviewer chose MANUAL REVIEW or HELP REQUESTED; the track waits for an operator. A later COMPLETE or RESTART in the flag sheet (or release here) clears it.

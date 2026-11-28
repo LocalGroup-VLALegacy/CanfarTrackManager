@@ -26,7 +26,7 @@ not written yet.
 | QA for reviewers: every iteration in `qa.products_dir/<EB>/iter_<n>/`, group read for `qa.group`, QA home and per-track index pages, ARC files links, QAPlotter nav fix | Working on the fake backend; ARC serving checked by hand; reviewer-account check pending (`docs/qa_access.md`) |
 | Project job log (`jobs/jobs.csv`, `jobs.log`, `python -m trackmanager.jobs`) and track log (`state/tracks.csv`) | Working on the fake backend |
 | Disk gate (`disk.py`): `controller.quota_tb` minus a per-phase model of every track's footprint, `min_free_tb` kept free | Working (M3); real-scheduler check on the IC10 SDM |
-| NRAO ingest (M6, `docs/ingest.md`): `requested` action and stale-request alarm, link paste (dashboard or `python -m trackmanager.link`) kept in `secrets/links/`, `fetch_raw` (`stages/fetch_raw.py`, `fetch_worker.py`): resumable `wget -r --continue`, resumed automatically while attempts add bytes, then the staging checks; `reopen` of a DONE track requests the data again | Code and driver tests done (fake NRAO server, a download killed half way); live run on two 20A-346 EBs pending |
+| NRAO ingest (M6, `docs/ingest.md`): `requested` action and stale-request alarm, link paste (dashboard or `python -m trackmanager.link`) kept in `secrets/links/`, `fetch_raw` (`stages/fetch_raw.py`, `fetch_worker.py`): resumable `wget -r --continue`, resumed automatically while attempts add bytes, then the staging checks; one link holding several EBs (one NRAO request) starts all of them, each session fetching only its own SDM, checked against the link's `SHA1SUMS` (`nrao_bundle.py`); `reopen` of a DONE track requests the data again | Code and driver tests done (fake NRAO server, a download killed half way); live run on two 20A-346 EBs pending |
 | `project.yaml` loader and the 10-stage state machine (`config.py`, `states.py`) | Working (M1); `DISCOVERED` has its handler (M2); `STAGING` has its handler (M3); `AWAITING_DATA` is driven by operator input (M6); no edge of the table is pending |
 | Dashboard (M5): panel app each member runs in their own notebook session (`notebooks/Dashboard.ipynb`), `status.html` written each cycle for viewers, two-tier group access (`access.py`), actions limited to what the controller will apply, owner-only controller relaunch | Done 2026-11-26 for the owner (live check passed); group ACLs and the second-account checks in `docs/dashboard.md` not yet run |
 
@@ -92,7 +92,7 @@ python -m trackmanager.access --project <project.yaml> [--apply]   # group acces
 python -m trackmanager.decide --root <run> --eb <EB> --action restart --flags flags.txt --refant-ignore ea26
 python -m trackmanager.decide --root <run> --eb <EB> --action pass
 python -m trackmanager.decide --root <run> --eb <EB> --action requested   # SDM requested at NRAO (docs/ingest.md)
-python -m trackmanager.link --root <run> --eb <EB>                       # paste the emailed link (hidden prompt)
+python -m trackmanager.link --root <run> [--eb <EB>]                     # paste the emailed link (hidden prompt); starts every EB in it
 python -m trackmanager.decide --root <run> --eb <EB> --action retry|skip|needs_manual   # from AWAITING_DECISION
 python -m trackmanager.decide --root <run> --eb <EB> --action include   # a skip candidate (short or tiny EB) goes on
 python -m trackmanager.decide --root <run> --eb <EB> --action recheck   # rerun preflight after fixing a cfg
@@ -142,7 +142,7 @@ it failed in. Queued tracks show `queue_position` and `blocked_by` in `state/<EB
 | `archive` | `tap_url` (`https://…/tap`, or `file://<csv[.gz]>` for fixtures), `poll_h`, `bands_ghz`, `include_ebs` / `exclude_ebs` (SDM name or EB id), `min_duration_min`, `size_calibration`; `cones` is accepted but not used yet |
 | `sheets` | `enabled`, `tracker_id`, `flagbook_id`, `credentials` (service-account key, mode 600), `editors` (humans who may edit protected ranges), `links.qa_guide` / `flag_rows_help`, `drop_done_tabs_after_d`, `protection_check_cycles`; setup in `docs/sheets_setup.md`. With sheets on, the controller runs until every track is terminal |
 | `project.group`, `dashboard` | operators' CADC group; `viewers_group` (read-only dashboard; not `qa.group`), `refresh_s` and `stale_request_h` (`docs/dashboard.md`) |
-| `inputs.fetch` | NRAO downloads: `link_hosts`, `limit_rate`, `max_attempts`, `progress_s` (`docs/ingest.md`) |
+| `inputs.fetch` | NRAO downloads: `link_hosts`, `limit_rate`, `max_attempts`, `progress_s`, `checksums` (`docs/ingest.md`) |
 | `tracks` | tracks seeded from the file (tests, the IC10 run): `eb`, `priority`, `config`, `path` (SDM directory or tar) |
 
 Relative paths are taken from `project.root`; `--root` overrides it.

@@ -3,7 +3,12 @@ the dashboard or `python -m trackmanager.link`; it lands in inbox/links/ (mode 6
 only). Each cycle the controller moves it to secrets/links/<EB>.json (mode 600) and starts the
 download (stages/fetch_raw.py). The link is a secret: anyone holding it can download the data
 while NRAO keeps it staged, so it never goes into state/, tracks/, events, the job log or a log;
-those carry only its host and a short hash."""
+those carry only its host and a short hash.
+
+One link can hold several EBs (one NRAO request for several; trackmanager/nrao_bundle.py). The
+controller reads what the link holds and gives it to every track in it that is waiting for data,
+each with the SDM's path inside the link, so one paste starts all of them and each download
+session fetches only its own SDM."""
 from __future__ import annotations
 
 import getpass
@@ -13,11 +18,13 @@ import os
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from . import nrao_bundle
 from . import states as S
 from .inbox import EB_RE, file_owner
 from .store import Root, iso, log, read_json, write_json
 
 DEFAULT_HOSTS = ("nrao.edu",)
+RESOLVE_TRIES = 10   # cycles a link whose server does not answer is kept in the inbox
 
 
 def check_url(url: str, hosts=DEFAULT_HOSTS) -> str | None:
@@ -44,10 +51,12 @@ def describe(url: str) -> dict:
     return {"host": (urlsplit(url).hostname or "?").lower(), "sha12": hashlib.sha256(url.encode()).hexdigest()[:12]}
 
 
-def write_link(root, eb: str, url: str, by: str | None = None, hosts=DEFAULT_HOSTS) -> Path:
-    """Drop a pasted link into inbox/links/ (never overwrites). Mode 640: the controller's account
-    reads another operator's file through the operators' group ACL; viewers have no entry."""
-    if not EB_RE.fullmatch(eb or ""):
+def write_link(root, eb: str | None, url: str, by: str | None = None, hosts=DEFAULT_HOSTS) -> Path:
+    """Drop a pasted link into inbox/links/ (never overwrites). `eb` is the track it was pasted for,
+    or None (the dashboard's Overview, `link` without --eb): the controller then gives it to every
+    track the link holds. Mode 640: the controller's account reads another operator's file through
+    the operators' group ACL; viewers have no entry."""
+    if eb is not None and not EB_RE.fullmatch(eb or ""):
         raise ValueError(f"invalid EB name {eb!r}")
     url = (url or "").strip()
     why = check_url(url, hosts)
@@ -56,7 +65,7 @@ def write_link(root, eb: str, url: str, by: str | None = None, hosts=DEFAULT_HOS
     r = root if isinstance(root, Root) else Root(Path(root))
     d = {"eb": eb, "url": url, "by": by or os.environ.get("skaha_username") or getpass.getuser(), "ts": iso()}
     r.inbox_links.mkdir(parents=True, exist_ok=True)
-    stem = f"{eb}.{d['ts'].replace(':', '')}"
+    stem = f"{eb or 'link'}.{d['ts'].replace(':', '')}"
     for n in range(100):
         path = r.inbox_links / f"{stem}{f'-{n}' if n else ''}.json"
         try:
@@ -68,7 +77,7 @@ def write_link(root, eb: str, url: str, by: str | None = None, hosts=DEFAULT_HOS
             f.flush()
             os.fsync(f.fileno())
         return path
-    raise FileExistsError(f"could not name a new link file for {eb} in {r.inbox_links}")
+    raise FileExistsError(f"could not name a new link file for {eb or 'a link'} in {r.inbox_links}")
 
 
 def write_secret(path: Path, data: dict) -> None:
@@ -107,39 +116,128 @@ def accepts(st: dict | None) -> bool:
             and bool(st.get("link")))
 
 
+def expected_sdm(st: dict, spec: dict | None = None) -> str:
+    """The SDM folder name a track's download must hold (the archive's name; the EB by default)."""
+    return (st.get("spec") or {}).get("sdm") or (spec or {}).get("sdm") or st["eb"]
+
+
+def plan(states, sdms: dict, spec=lambda st: None) -> list[dict]:
+    """[{sdm, eb, stage, starts}] for each SDM in a link: which track it is (from `states`, the
+    track states) and whether the link starts it. Used by apply() and the dashboard's preview."""
+    by_sdm = {expected_sdm(st, spec(st)): st for st in states if st}
+    out = []
+    for name in sorted(sdms):
+        st = by_sdm.get(name)
+        out.append({"sdm": name, "eb": (st or {}).get("eb"), "stage": (st or {}).get("stage"),
+                    "starts": accepts(st)})
+    return out
+
+
+def all_states(ctl) -> list[dict]:
+    return [st for st in (read_json(ctl.r.state(eb)) for eb in ctl.track_ids()) if st]
+
+
+def give(ctl, eb, st, url, rel, by, n_ebs, pasted_for) -> None:
+    """Give one track the link (its own owner-only copy) and start or retry its download."""
+    info = {**describe(url), "by": by, "at": iso(), "first_attempt": int(st.get("stage_attempt") or 0) + 1,
+            "rel": rel}
+    if n_ebs > 1:
+        info["bundle"] = {"ebs": n_ebs, "pasted_for": pasted_for}
+    write_secret(ctl.r.secret_link(eb), {"eb": eb, "url": url, **info})
+    replaced = bool(st.get("link"))
+    st["link"] = info
+    note = (f"download link {'replaced' if replaced else 'received'} from {by} ({info['host']} #{info['sha12']}"
+            + (f"; one link for {n_ebs} EBs" if n_ebs > 1 else "") + ")")
+    if st["stage"] == S.AWAITING_DATA:
+        ctl.set_stage(st, S.STAGING, S.QUEUED, note)
+    else:
+        ctl.event(eb, st["stage"], st["stage"], note)
+        ctl.retry(st, by, "new link")
+
+
+def tell(ctl, eb, msg) -> None:
+    """An event on the track the link was pasted for (a refused link), when it is a track."""
+    st = read_json(ctl.r.state(eb)) if eb and EB_RE.fullmatch(eb) else None
+    if st:
+        ctl.event(eb, st["stage"], st["stage"], msg)
+
+
+def resolve(ctl, f, url):
+    """What the link holds, or None to try again next cycle (the server did not answer)."""
+    tries = ctl.__dict__.setdefault("_link_tries", {})
+    try:
+        c = nrao_bundle.contents(url)
+        tries.pop(f.name, None)
+        return c
+    except nrao_bundle.LinkError as e:
+        if e.refused:
+            raise
+        tries[f.name] = tries.get(f.name, 0) + 1
+        if tries[f.name] >= RESOLVE_TRIES:
+            tries.pop(f.name, None)
+            raise
+        log(f"inbox link {f.name}: could not read the link yet ({e}); trying again next cycle")
+        return None
+
+
 def apply(ctl) -> None:
-    """Consume inbox/links/: each file is applied or ignored, archived without its URL, and removed."""
+    """Consume inbox/links/: each file is applied or ignored, archived without its URL, and removed.
+    A link whose server does not answer stays in the inbox for up to RESOLVE_TRIES cycles."""
     d_in = ctl.r.inbox_links
     for f in sorted(d_in.glob("*.json")) if d_in.exists() else []:
         d = read_json(f, {}) or {}
         url, eb = (d.get("url") or "").strip(), d.get("eb")
         owner = file_owner(f)
         by = owner if owner != getattr(ctl, "owner", owner) else d.get("by", owner)
-        valid = bool(eb) and EB_RE.fullmatch(eb) is not None
-        st = read_json(ctl.r.state(eb)) if valid else None
         why = check_url(url, ctl.cfg.inputs.fetch.link_hosts)
         if why:
             result = f"ignored: {why}"
-        elif not st:
+        elif eb is not None and not (EB_RE.fullmatch(eb) and read_json(ctl.r.state(eb))):
             result = "ignored: unknown track"
-        elif not accepts(st):
-            result = f"ignored: a link is taken at AWAITING_DATA or after a failed download, not {st['stage']}"
         else:
-            info = {**describe(url), "by": by, "at": iso(), "first_attempt": int(st.get("stage_attempt") or 0) + 1}
-            write_secret(ctl.r.secret_link(eb), {"eb": eb, "url": url, **info})
-            replaced = bool(st.get("link"))
-            st["link"] = info
-            note = f"download link {'replaced' if replaced else 'received'} from {by} ({info['host']} #{info['sha12']})"
-            if st["stage"] == S.AWAITING_DATA:
-                ctl.set_stage(st, S.STAGING, S.QUEUED, note)
+            try:
+                c = resolve(ctl, f, url)
+            except nrao_bundle.LinkError as e:
+                result = (f"ignored: link refused ({e}): it has expired or is wrong; request the data again"
+                          if e.refused else f"ignored: could not read the link ({e}); paste it again")
+                tell(ctl, eb, f"download link from {by} not used: {result[len('ignored: '):]}")
+                c = None
             else:
-                ctl.event(eb, st["stage"], st["stage"], note)
-                ctl.retry(st, by, "new link")
-            result = "applied"
+                if c is None:
+                    continue    # no answer yet: keep the file for the next cycle
+            if c is not None:
+                result = use(ctl, c, url, eb, by)
         ctl.r.inbox_archive.mkdir(parents=True, exist_ok=True)
         rec = {k: v for k, v in d.items() if k != "url"}
         write_json(ctl.r.inbox_archive / f"link-{f.name}",
                    {**rec, **(describe(url) if url else {}), "action": "link", "by_owner": owner, "by": by,
                     "result": result, "processed": iso()})
         f.unlink()
-        log(f"inbox link {f.name}: {eb} -> {result}")
+        log(f"inbox link {f.name}: {eb or '(any)'} -> {result}")
+
+
+def use(ctl, c, url, eb, by) -> str:
+    """Give the link to every track it holds that is waiting for data; the archive's result line."""
+    sdms = c["sdms"]
+    if not sdms:
+        tell(ctl, eb, f"download link from {by} not used: it holds no SDM (no folder with ASDM.xml)")
+        return "ignored: the link holds no SDM"
+    rows = plan(all_states(ctl), sdms, ctl.spec)
+    names = ", ".join(sorted(sdms))
+    if eb is not None:
+        st = read_json(ctl.r.state(eb))
+        if expected_sdm(st, ctl.spec(st)) not in sdms:
+            tell(ctl, eb, f"download link from {by} not used: it holds {names}, not this EB's SDM")
+            return f"ignored: the link holds {names}, not {expected_sdm(st, ctl.spec(st))}"
+    started, other = [], []
+    for row in rows:
+        if row["starts"]:
+            st = read_json(ctl.r.state(row["eb"]))
+            give(ctl, row["eb"], st, url, sdms[row["sdm"]], by, len(sdms), eb)
+            started.append(row["eb"])
+        else:
+            other.append(f"{row['sdm']} ({row['stage'] or 'not a track here'})")
+    if not started:
+        return f"ignored: no track in the link is waiting for data ({'; '.join(other)})"
+    return (f"applied to {len(started)} EB(s): {', '.join(started)}"
+            + (f"; also in the link: {'; '.join(other)}" if other else ""))

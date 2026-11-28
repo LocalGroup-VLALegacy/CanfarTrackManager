@@ -60,11 +60,19 @@ PARTS = {
             "pass, restart) ask for a second press on Confirm.",
     "confirm": "Send the decision you selected. Press only if the track and action above are right.",
     "link": "Shown while the track waits for data, or after its download failed (an expired link): paste the "
-            "download link from NRAO's email. It is hidden as you type and kept only where the controller's "
-            "account can read it (secrets/links/); the dashboard, logs and status page show only its host and a "
-            "short hash. The controller starts (or resumes) the download on its next cycle.",
-    "send_link": "Write the link to inbox/links/ for the controller (https, an NRAO host). A failed download "
-                 "with a new link is retried; files already downloaded are kept and not fetched again.",
+            "download link from NRAO's email. One NRAO request can cover several EBs, and its link then holds "
+            "all of them: every EB in the link that is waiting for data starts, not only this one (the link "
+            "must hold this EB). It is hidden as you type and kept only where the controller's account can "
+            "read it (secrets/links/); the dashboard, logs and status page show only its host and a short hash. "
+            "The controller starts (or resumes) the downloads on its next cycle.",
+    "link_any": "Paste a download link from NRAO's email without choosing a track: the link is read, and every "
+                "EB in it that is waiting for data (AWAITING_DATA, or a failed download) starts downloading. "
+                "Shown while any track waits for data. The link is kept secret as for a track's link.",
+    "send_link": "Read what the link holds (its SHA1SUMS or folder listings at NRAO), say which EBs it starts, "
+                 "and write it to inbox/links/ for the controller (https, an NRAO host). Not sent when it holds "
+                 "no EB waiting for data, or the server refuses it (expired). Each EB downloads only its own "
+                 "SDM, checked against the link's SHA1SUMS. A failed download with a new link is retried; "
+                 "files already downloaded are kept and not fetched again.",
     "jobs": "Every session the controller submitted (calibrate and staging workers, and controllers), newest "
             "first. Type under a column header to filter (e.g. part of an EB name under 'eb'); click a row to "
             "show that job's logs below.",
@@ -171,7 +179,8 @@ NEEDS = {
     "preflight_failed": "A field matches neither the target nor the calibrator cfgs. Fix the cfgs, then recheck.",
     "skip_candidate": "Preflight flagged the EB as short, tiny or calibrators-only. include to calibrate it, or skip.",
     "request_data": "Request the SDM from the NRAO archive (the archive page is in the detail), then send "
-                    "requested. When NRAO's email arrives, paste its download link; the download starts by itself.",
+                    "requested. When NRAO's email arrives, paste its download link (Overview, or the track's Download "
+                    "link); every EB in the link starts downloading by itself.",
     "stale_request": "Data was requested longer ago than dashboard.stale_request_h (default 48 h) and no link "
                      "has arrived. Check the email from NRAO, or request again and send requested again.",
     "needs_manual": "An operator marked it as needing work outside the workflow; the controller no longer acts on it.",
@@ -211,7 +220,7 @@ ACTIONS = {
 
 TABS = [
     ("Header and alarms", ["header", "refresh", "relaunch", "alarms"]),
-    ("Overview", ["overview", "needs_you", "counts"]),
+    ("Overview", ["overview", "needs_you", "link_any", "counts"]),
     ("Tracks", ["tracks", "track_select", "track_detail", "events", "actions", "action_select", "notes", "flags",
                 "refant", "send", "confirm", "link", "send_link"]),
     ("Jobs", ["jobs", "job_filters", "stats", "logs"]),

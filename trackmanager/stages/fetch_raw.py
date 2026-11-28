@@ -53,7 +53,7 @@ def submit(ctl, st):
     sw, fc = ctl.cfg.pipeline.stage_worker, ctl.cfg.inputs.fetch
     env = {"TM_ROOT": str(ctl.r.path), "EB": eb, "ATTEMPT": str(k), "LINK_FILE": str(link_file),
            "SIZE_TOLERANCE": str(sw.size_tolerance), "MODE": spec.get("fetch_mode", "ok"),
-           "PROGRESS_S": str(fc.progress_s)}
+           "PROGRESS_S": str(fc.progress_s), "CHECKSUMS": "1" if fc.checksums else "0"}
     if spec.get("fetch_limit_rate") or fc.limit_rate:
         env["LIMIT_RATE"] = str(spec.get("fetch_limit_rate") or fc.limit_rate)
     sdm = (st.get("spec") or {}).get("sdm") or spec.get("sdm")
@@ -63,7 +63,7 @@ def submit(ctl, st):
         env["EST_BYTES"] = str(int(float(st["est_size_gb"]) * 1e9))
     args = str(Path(ctl.cfg.stage_worker_args()).with_name("fetch_worker.py"))   # beside stage_worker.py
     att = {"name": ctl.session_name(eb, None, k), "kind": "stage", "source": "nrao_link", "attempt": k,
-           "requested_at": iso(), "link": {key: (st.get("link") or {}).get(key) for key in ("host", "sha12")},
+           "requested_at": iso(), "link": {key: (st.get("link") or {}).get(key) for key in ("host", "sha12", "rel")},
            "request": {"image": ctl.cfg.stage_image(), "cmd": sw.cmd, "args": args, "env": env,
                        "cores": None, "ram": None},
            "ids": None, "last_status": None, "platform_saved": False}

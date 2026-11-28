@@ -172,10 +172,22 @@ def test_clicking_a_row_selects_it(tmp_path):
     assert d.log_job.value == "fail#i1a1"
 
 
-def test_link_box_sends_a_link_and_shows_download_progress(tmp_path):
+def fake_link(monkeypatch, sdms=None, error=None):
+    """What the pasted link holds, as nrao_bundle.contents would read it from NRAO."""
+    from trackmanager import nrao_bundle
+
+    def contents(url, timeout=30):
+        if error:
+            raise error
+        return {"sdms": sdms or {}, "sums": True, "source": "SHA1SUMS"}
+    monkeypatch.setattr(nrao_bundle, "contents", contents)
+
+
+def test_link_box_sends_a_link_and_shows_download_progress(tmp_path, monkeypatch):
     """M6: the link box appears only where the controller takes a link; the field is cleared after
     sending, and a running download's progress shows in the table and the track detail."""
     from trackmanager.dashboard.app import Dashboard
+    fake_link(monkeypatch, {"req": "P/o1/req/"})
     url = "https://dl-dsoc.nrao.edu/anonymous/7777777/x/"
     dl = {"stage": "STAGING", "activity": "running", "stage_attempt": 2, "config": "B",
           "link": {"host": "dl-dsoc.nrao.edu", "sha12": "abcdef012345", "by": "alice", "at": "2026-11-27T00:00:00Z"}}
@@ -200,6 +212,46 @@ def test_link_box_sends_a_link_and_shows_download_progress(tmp_path):
     d.send_link()
     sent = read_json(r.inbox_links / d.written[-1])
     assert sent["url"] == url and sent["eb"] == "req" and d.link.value == ""
-    assert "7777777" not in d.link_msg.object
+    assert "7777777" not in d.link_msg.object and "`req`: **starts**" in d.link_msg.object
     d.eb_select.value = "fail"                     # a failed calibration takes no link
     assert not d.link_box.visible
+
+
+def test_one_link_for_several_ebs_from_the_overview(tmp_path, monkeypatch):
+    """M6: one NRAO link can hold several EBs. The Overview's box takes it without a track; the
+    dashboard reads what the link holds and says which EBs start, and refuses a link that starts none."""
+    from trackmanager import nrao_bundle
+    from trackmanager.dashboard.app import Dashboard
+    url = "https://dl-dsoc.nrao.edu/anonymous/7777777/"
+    ebs = {**EBS, "req2": {**EBS["req"]}}
+    r = make_root(tmp_path, ebs=ebs)
+    for eb, st in ebs.items():
+        write_json(r.state(eb), {"eb": eb, "attempt": 1, "iteration": 1, **st})
+    d = Dashboard(r.path, refresh_s=0)
+    assert d.ov_link_box.visible
+    fake_link(monkeypatch, {"req": "P/o1/req/", "req2": "P/o2/req2/", "done": "P/o3/done/"})
+    d.ov_link.value = url
+    d.ov_send_link_btn.clicks += 1
+    sent = read_json(r.inbox_links / d.written[-1])
+    assert sent["eb"] is None and sent["url"] == url and d.ov_link.value == ""
+    m = d.ov_link_msg.object
+    assert "holds 3 EB(s)" in m and "`req`: **starts**" in m and "`req2`: **starts**" in m
+    assert "`done`: not used (DONE)" in m and "7777777" not in m
+    n = len(d.written)
+    fake_link(monkeypatch, {"done": "P/o3/done/"})
+    d.ov_link.value = url
+    d.send_link(eb=None)
+    assert "no EB in this link is waiting for data" in d.ov_link_msg.object and len(d.written) == n
+    fake_link(monkeypatch, error=nrao_bundle.LinkError(410, "HTTP 410 gone"))
+    d.ov_link.value = url
+    d.send_link(eb=None)
+    assert "NRAO refused the link (HTTP 410 gone)" in d.ov_link_msg.object and len(d.written) == n
+    fake_link(monkeypatch, {"req2": "P/o2/req2/"})        # pasted for a track the link does not hold
+    d.eb_select.value = "req"
+    d.link.value = url
+    d.send_link()
+    assert "not `req`" in d.link_msg.object and len(d.written) == n
+    fake_link(monkeypatch, error=nrao_bundle.LinkError(None, "no answer from the server (timed out)"))
+    d.link.value = url
+    d.send_link()                                         # unreadable from here: the controller decides
+    assert len(d.written) == n + 1 and "could not be read from here" in d.link_msg.object

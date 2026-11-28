@@ -19,6 +19,7 @@ inputs:
     limit_rate: null                        # wget --limit-rate, e.g. 20m
     max_attempts: 20                        # resumed download attempts per link while each one adds bytes
     progress_s: 60                          # how often the worker records the bytes downloaded
+    checksums: true                         # check every file against the link's SHA1SUMS (when it has one)
 
 archive:                                    # (M2)
   tap_url: https://data-query.nrao.edu/tap

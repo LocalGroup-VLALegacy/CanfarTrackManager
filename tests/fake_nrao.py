@@ -21,7 +21,7 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         self.state.requests.append((self.path, self.headers.get("Range")))
-        if self.state.status:
+        if self.state.status and "GET" in self.state.status_on:
             self.send_error(self.state.status)
             return
         path = self.translate_path(self.path)
@@ -47,7 +47,7 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_HEAD(self):
         self.state.requests.append((self.path, "HEAD"))
-        if self.state.status:
+        if self.state.status and "HEAD" in self.state.status_on:
             self.send_error(self.state.status)
             return
         return super().do_HEAD()
@@ -66,8 +66,11 @@ class Handler(SimpleHTTPRequestHandler):
 class FakeNrao:
     """with FakeNrao(folder) as srv: srv.url("anonymous/123/<SDM>/")"""
 
-    def __init__(self, folder, rate=None, status=None):
+    def __init__(self, folder, rate=None, status=None, status_on=("GET", "HEAD")):
+        """status: answer every request with this error code; status_on: only these methods (a link
+        that still lists but whose download is refused: HEAD, which wget --spider sends)."""
         self.folder, self.rate, self.status, self.requests = str(folder), rate, status, []
+        self.status_on = status_on
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0),
                                          partial(Handler, server_state=self, directory=self.folder))
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
@@ -82,3 +85,27 @@ class FakeNrao:
     def __exit__(self, *exc):
         self.httpd.shutdown()
         self.httpd.server_close()
+
+
+def make_bundle(folder, sdms, project="20A-346", **sdm_kw):
+    """An NRAO download folder holding several SDMs, laid out as NRAO does it:
+        <folder>/SHA1SUMS, fetch-all.sh, <project>/observation.<i>/<SDM>/...
+    `sdms`: SDM names. Returns {SDM name: its path under the folder}."""
+    import hashlib
+    from pathlib import Path
+
+    from helpers import make_fake_sdm
+
+    folder = Path(folder)
+    rels, lines = {}, []
+    for i, name in enumerate(sdms):
+        obs = folder / project / f"observation.{60000 + i}.{i + 1}"
+        make_fake_sdm(obs, name, **sdm_kw)
+        rels[name] = f"{project}/{obs.name}/{name}/"
+        for f in sorted((obs / name).rglob("*")):
+            if f.is_file():
+                rel = f.relative_to(obs / name)
+                lines.append(f"{hashlib.sha1(f.read_bytes()).hexdigest()}  {project}/{obs.name}//{name}/{rel}")
+    (folder / "SHA1SUMS").write_text("\n".join(lines) + "\n")
+    (folder / "fetch-all.sh").write_text("#!/bin/sh\n# one wget line per file\n")
+    return rels

@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from fake_nrao import FakeNrao
+from fake_nrao import FakeNrao, make_bundle
 from helpers import REPO, make_fake_sdm
 
 pytestmark = pytest.mark.skipif(shutil.which("wget") is None, reason="needs wget")
@@ -26,10 +26,10 @@ def serve_dir(tmp_path, bdf_bytes=50_000):
     return srv
 
 
-def env_for(tmp_path, url, attempt=1, session="s1", **extra):
+def env_for(tmp_path, url, attempt=1, session="s1", rel=None, **extra):
     link = tmp_path / "run" / "secrets" / "links" / "eb1.json"
     link.parent.mkdir(parents=True, exist_ok=True)
-    link.write_text(json.dumps({"eb": "eb1", "url": url}))
+    link.write_text(json.dumps({"eb": "eb1", "url": url, **({"rel": rel} if rel is not None else {})}))
     e = {**os.environ, "TM_ROOT": str(tmp_path / "run"), "EB": "eb1", "ATTEMPT": str(attempt),
          "skaha_sessionid": session, "LINK_FILE": str(link), "EXPECT_SDM": SDM, "PROGRESS_S": "0.2"}
     e.update({k: str(v) for k, v in extra.items()})
@@ -145,3 +145,52 @@ def test_unreadable_link_file_is_retryable_without_a_manifest(tmp_path):
     os.unlink(e["LINK_FILE"])
     p = subprocess.run([sys.executable, str(WORKER)], env=e, capture_output=True, text=True)
     assert p.returncode == 10 and manifest(tmp_path) is None
+
+
+OTHER = "20A-346.sb2.eb2.59800.5"
+
+
+def test_one_sdm_of_a_bundle_is_downloaded_and_checked(tmp_path):
+    """A link holding two SDMs: the worker fetches only its own (`rel` in the link file) and checks
+    every file of it against the link's SHA1SUMS."""
+    rels = make_bundle(tmp_path / "nrao" / "anonymous" / TOKEN, [SDM, OTHER], bdf_bytes=50_000)
+    with FakeNrao(tmp_path / "nrao") as nrao:
+        p = run(tmp_path, nrao.url(f"anonymous/{TOKEN}/"), rel=rels[SDM])
+    assert p.returncode == 0, p.stdout + p.stderr
+    m = manifest(tmp_path)
+    assert m["ok"] and m["sdm"] == SDM and m["sha1_checked"] > 5
+    raw = track(tmp_path) / "raw"
+    assert (raw / SDM / "ASDM.xml").is_file() and not (raw / ".partial").exists()
+    assert not any(OTHER in path for path, _ in nrao.requests)          # the other SDM was not fetched
+    assert not any(path.endswith("fetch-all.sh") for path, _ in nrao.requests)
+    text = logs(tmp_path) + p.stdout + p.stderr + json.dumps(m)
+    assert TOKEN not in text and "checking" in text and "observation.60000.1" in text
+
+
+def test_a_file_failing_its_checksum_is_fetched_again(tmp_path):
+    folder = tmp_path / "nrao" / "anonymous" / TOKEN
+    rels = make_bundle(folder, [SDM, OTHER], bdf_bytes=50_000)
+    good = (folder / "SHA1SUMS").read_text()
+    bad_line = next(x for x in good.splitlines() if x.endswith(f"{SDM}/Main.xml"))
+    (folder / "SHA1SUMS").write_text(good.replace(bad_line, "0" * 40 + bad_line[40:]))
+    with FakeNrao(tmp_path / "nrao") as nrao:
+        url = nrao.url(f"anonymous/{TOKEN}/")
+        p = run(tmp_path, url, rel=rels[SDM])
+        assert p.returncode == 10 and manifest(tmp_path) is None, p.stdout   # resumable: no manifest
+        assert "1 file(s) wrong and deleted (Main.xml)" in logs(tmp_path)
+        (folder / "SHA1SUMS").write_text(good)
+        (track(tmp_path) / "worker.lock").unlink(missing_ok=True)
+        nrao.requests[:] = []
+        p = run(tmp_path, url, rel=rels[SDM], attempt=2, session="s2")
+    assert p.returncode == 0, p.stdout
+    assert manifest(tmp_path)["ok"]
+    assert any(path.endswith(f"{SDM}/Main.xml") and r is None for path, r in nrao.requests)
+
+
+def test_checksums_can_be_turned_off(tmp_path):
+    folder = tmp_path / "nrao" / "anonymous" / TOKEN
+    rels = make_bundle(folder, [SDM], bdf_bytes=50_000)
+    (folder / "SHA1SUMS").write_text((folder / "SHA1SUMS").read_text().replace("a", "b"))
+    with FakeNrao(tmp_path / "nrao") as nrao:
+        p = run(tmp_path, nrao.url(f"anonymous/{TOKEN}/"), rel=rels[SDM], CHECKSUMS=0)
+    assert p.returncode == 0 and "sha1_checked" not in manifest(tmp_path)

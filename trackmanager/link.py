@@ -1,9 +1,11 @@
-"""Paste an NRAO download link for one track (M6; the dashboard does the same):
+"""Paste an NRAO download link (M6; the dashboard does the same):
 
-    python -m trackmanager.link --root <root> --eb <EB>
+    python -m trackmanager.link --root <root> [--eb <EB>]
 
 The link is read from a hidden prompt (or one line on stdin), so it stays out of shell history
-and the process list. The controller starts the download on its next cycle."""
+and the process list. One NRAO link can hold several EBs: the controller reads what it holds and
+starts the download of every EB in it that is waiting for data. With --eb, the link must hold that
+EB's SDM. The controller starts the downloads on its next cycle."""
 from __future__ import annotations
 
 import argparse
@@ -18,7 +20,7 @@ from .links import DEFAULT_HOSTS, write_link
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", required=True)
-    ap.add_argument("--eb", required=True)
+    ap.add_argument("--eb", default=None, help="the track it was requested for (optional)")
     a = ap.parse_args(argv)
     root = Path(a.root)
     hosts = DEFAULT_HOSTS
@@ -32,7 +34,8 @@ def main(argv=None) -> int:
     except ValueError as e:
         print(e, file=sys.stderr)
         return 2
-    print(f"wrote {path.name}; the controller starts the download on its next cycle")
+    print(f"wrote {path.name}; on its next cycle the controller starts the download of every EB "
+          "in the link that is waiting for data")
     return 0
 
 

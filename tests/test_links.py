@@ -18,6 +18,20 @@ from trackmanager.store import read_json, write_json  # noqa: E402
 from helpers import make_project  # noqa: E402
 
 URL = "https://dl-dsoc.nrao.edu/anonymous/123456789/20A-346.sb1.eb2.59000.1/"
+HOLDS = {}   # what the (faked) link holds: SDM name -> path under the link, or a LinkError to raise
+
+
+@pytest.fixture(autouse=True)
+def fake_contents(monkeypatch):
+    """links.apply reads what a link holds from NRAO; here the link holds HOLDS (default: eb1)."""
+    HOLDS.clear()
+    HOLDS["eb1"] = ""
+
+    def contents(url, timeout=30):
+        if isinstance(HOLDS.get("error"), Exception):
+            raise HOLDS["error"]
+        return {"sdms": dict(HOLDS), "sums": False, "source": "listing"}
+    monkeypatch.setattr(links.nrao_bundle, "contents", contents)
 
 
 @pytest.fixture
@@ -74,13 +88,13 @@ def test_link_at_awaiting_data_starts_staging_and_stays_secret(ctl):
     st = read_json(ctl.r.state("eb1"))
     assert (st["stage"], st["activity"]) == (S.STAGING, S.QUEUED)
     assert st["link"]["host"] == "dl-dsoc.nrao.edu" and len(st["link"]["sha12"]) == 12
-    assert st["link"]["first_attempt"] == 1
+    assert st["link"]["first_attempt"] == 1 and st["link"]["rel"] == "" and "bundle" not in st["link"]
     assert links.read_secret(ctl.r, "eb1") == URL
     sec = ctl.r.secret_link("eb1")
     assert stat.S_IMODE(sec.stat().st_mode) == 0o600 and stat.S_IMODE(sec.parent.stat().st_mode) == 0o700
     assert not p.exists()
     arch = read_json(ctl.r.inbox_archive / f"link-{p.name}")
-    assert arch["result"] == "applied" and "url" not in arch and arch["sha12"] == st["link"]["sha12"]
+    assert arch["result"] == "applied to 1 EB(s): eb1" and "url" not in arch and arch["sha12"] == st["link"]["sha12"]
     assert URL not in everything_but_secrets(ctl.r.path) and "123456789" not in everything_but_secrets(ctl.r.path)
 
 
@@ -133,3 +147,92 @@ def test_cli_reads_the_link_from_stdin(ctl):
     bad = subprocess.run([sys.executable, "-m", "trackmanager.link", "--root", str(ctl.r.path), "--eb", "eb1"],
                          input="http://x/\n", text=True, capture_output=True, cwd=repo)
     assert bad.returncode == 2
+
+
+def test_one_link_for_several_ebs_starts_every_waiting_track(ctl):
+    """One NRAO request for several EBs: one link, pasted once (no EB named), starts each waiting
+    track with its own copy of the link and the path of its SDM in it."""
+    HOLDS.clear()
+    HOLDS.update({"eb1": "P/observation.1/eb1/", "eb2": "P/observation.2/eb2/", "eb3": "P/observation.3/eb3/",
+                  "other": "P/observation.4/other/"})
+    put(ctl, "eb1", stage=S.AWAITING_DATA, request_state="requested")
+    put(ctl, "eb2", stage=S.AWAITING_DECISION, reason="failed", failed_from=S.STAGING, failed_activity=S.RUNNING,
+        failure_class="failed", stage_attempt=1, link={"host": "dl-dsoc.nrao.edu", "sha12": "old"})
+    put(ctl, "eb3", stage=S.DONE)
+    put(ctl, "eb4", stage=S.AWAITING_DATA)              # not in the link: keeps waiting
+    p = links.write_link(ctl.r, None, URL)
+    assert p.name.startswith("link.")
+    links.apply(ctl)
+    for eb, rel in (("eb1", "P/observation.1/eb1/"), ("eb2", "P/observation.2/eb2/")):
+        st = read_json(ctl.r.state(eb))
+        assert (st["stage"], st["activity"]) == (S.STAGING, S.QUEUED)
+        assert st["link"]["rel"] == rel and st["link"]["bundle"] == {"ebs": 4, "pasted_for": None}
+        assert read_json(ctl.r.secret_link(eb)) | {} and links.read_secret(ctl.r, eb) == URL
+        assert read_json(ctl.r.secret_link(eb))["rel"] == rel
+    assert read_json(ctl.r.state("eb3"))["stage"] == S.DONE and not ctl.r.secret_link("eb3").exists()
+    assert read_json(ctl.r.state("eb4"))["stage"] == S.AWAITING_DATA
+    res = read_json(ctl.r.inbox_archive / f"link-{p.name}")["result"]
+    assert res == "applied to 2 EB(s): eb1, eb2; also in the link: eb3 (DONE); other (not a track here)"
+    reasons = [e["reason"] for e in (json.loads(x) for x in ctl.r.events.read_text().splitlines())]
+    assert sum("one link for 4 EBs" in r for r in reasons) == 2
+    assert URL not in everything_but_secrets(ctl.r.path)
+
+
+def test_a_link_pasted_for_one_eb_starts_the_others_in_it_too(ctl):
+    HOLDS.clear()
+    HOLDS.update({"eb1": "P/o1/eb1/", "eb2": "P/o2/eb2/"})
+    put(ctl, "eb1", stage=S.AWAITING_DATA)
+    put(ctl, "eb2", stage=S.AWAITING_DATA)
+    links.write_link(ctl.r, "eb2", URL)
+    links.apply(ctl)
+    assert {read_json(ctl.r.state(eb))["stage"] for eb in ("eb1", "eb2")} == {S.STAGING}
+    assert read_json(ctl.r.state("eb1"))["link"]["bundle"]["pasted_for"] == "eb2"
+
+
+def test_a_link_without_the_named_eb_is_refused(ctl):
+    HOLDS.clear()
+    HOLDS.update({"eb2": "P/o2/eb2/", "eb3": "P/o3/eb3/"})
+    put(ctl, "eb1", stage=S.AWAITING_DATA)
+    put(ctl, "eb2", stage=S.AWAITING_DATA)
+    p = links.write_link(ctl.r, "eb1", URL)
+    links.apply(ctl)
+    assert read_json(ctl.r.inbox_archive / f"link-{p.name}")["result"] == "ignored: the link holds eb2, eb3, not eb1"
+    assert {read_json(ctl.r.state(eb))["stage"] for eb in ("eb1", "eb2")} == {S.AWAITING_DATA}
+    assert "not this EB's SDM" in ctl.r.events.read_text()
+
+
+def test_a_refused_link_is_dropped_and_the_track_told(ctl):
+    HOLDS["error"] = links.nrao_bundle.LinkError(404, "HTTP 404 not found")
+    put(ctl, "eb1", stage=S.AWAITING_DATA)
+    p = links.write_link(ctl.r, "eb1", URL)
+    links.apply(ctl)
+    assert not p.exists() and read_json(ctl.r.state("eb1"))["stage"] == S.AWAITING_DATA
+    assert "link refused (HTTP 404" in read_json(ctl.r.inbox_archive / f"link-{p.name}")["result"]
+    assert "request the data again" in ctl.r.events.read_text()
+
+
+def test_an_unanswered_link_is_kept_and_tried_again(ctl):
+    HOLDS["error"] = links.nrao_bundle.LinkError(None, "no answer from the server (timed out)")
+    put(ctl, "eb1", stage=S.AWAITING_DATA)
+    p = links.write_link(ctl.r, "eb1", URL)
+    for _ in range(links.RESOLVE_TRIES - 1):
+        links.apply(ctl)
+        assert p.exists()
+    HOLDS.pop("error")
+    links.apply(ctl)                                  # the server answers again
+    assert not p.exists() and read_json(ctl.r.state("eb1"))["stage"] == S.STAGING
+    HOLDS["error"] = links.nrao_bundle.LinkError(None, "no answer from the server (timed out)")
+    put(ctl, "eb2", stage=S.AWAITING_DATA)
+    p = links.write_link(ctl.r, "eb2", URL)
+    for _ in range(links.RESOLVE_TRIES):
+        links.apply(ctl)
+    assert not p.exists() and "could not read the link" in read_json(ctl.r.inbox_archive / f"link-{p.name}")["result"]
+
+
+def test_cli_without_an_eb(ctl):
+    repo = Path(__file__).resolve().parent.parent
+    p = subprocess.run([sys.executable, "-m", "trackmanager.link", "--root", str(ctl.r.path)],
+                       input=URL + "\n", text=True, capture_output=True, cwd=repo)
+    assert p.returncode == 0, p.stderr
+    [f] = list(ctl.r.inbox_links.glob("link.*.json"))
+    assert read_json(f)["eb"] is None and read_json(f)["url"] == URL
