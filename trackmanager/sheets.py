@@ -234,6 +234,66 @@ def _header_cells(sheet_id, row0: int, names: list[str], col0: int = 0,
         "fields": "userEnteredValue,userEnteredFormat(textFormat,wrapStrategy,backgroundColor)"}}
 
 
+def status_layout(spec: dict) -> dict:
+    """Where the Status tab's cells are: value cells by key, the alarm header row and alarm rows."""
+    st = spec["tracker"]["status_tab"]
+    cells = {key: f"B{4 + i}" for i, (_, key) in enumerate(st["rows"])}
+    head = 4 + len(st["rows"]) + 1
+    return {"cells": cells, "alarm_header": head, "alarm_first": head + 1,
+            "alarm_last": head + st["alarm_rows"]}
+
+
+def status_tab_requests(spec: dict, sheet_id: int, editors: list[str]) -> list[dict]:
+    """The Status tab: labels, the heartbeat check (red unless OK), widths, fully locked."""
+    st, lay = spec["tracker"]["status_tab"], status_layout(spec)
+    def cell(v, bold=False):
+        key = "formulaValue" if str(v).startswith("=") else "stringValue"
+        return {"userEnteredValue": {key: str(v)}, **({"userEnteredFormat": {"textFormat": {"bold": True}}} if bold else {})}
+    rows = [[cell(st["title"], True)], [cell("Check", True), cell(st["check"], True)], []]
+    rows += [[cell(label)] for label, _ in st["rows"]] + [[]]
+    rows += [[cell("Alarm level", True), cell("Message", True)]]
+    check = {"sheetId": sheet_id, "startRowIndex": 1, "endRowIndex": 2, "startColumnIndex": 1, "endColumnIndex": 2}
+    return [{"updateSheetProperties": {"properties": {"sheetId": sheet_id, "title": st["name"],
+                                                      "gridProperties": {"frozenRowCount": 2}},
+                                       "fields": "title,gridProperties.frozenRowCount"}},
+            {"updateCells": {"start": {"sheetId": sheet_id, "rowIndex": 0, "columnIndex": 0},
+                             "rows": [{"values": r} for r in rows],
+                             "fields": "userEnteredValue,userEnteredFormat(textFormat)"}},
+            {"repeatCell": {"range": {"sheetId": sheet_id, "startRowIndex": 3, "endRowIndex": 4,
+                                      "startColumnIndex": 1, "endColumnIndex": 2},
+                            "cell": {"userEnteredFormat": {"numberFormat": {"type": "DATE_TIME",
+                                                                            "pattern": "yyyy-mm-dd hh:mm:ss"}}},
+                            "fields": "userEnteredFormat.numberFormat"}},
+            {"addConditionalFormatRule": {"index": 0, "rule": {"ranges": [check], "booleanRule": {
+                "condition": {"type": "TEXT_EQ", "values": [{"userEnteredValue": "OK"}]},
+                "format": {"backgroundColor": _rgb("#b6d7a8")}}}}},
+            {"addConditionalFormatRule": {"index": 1, "rule": {"ranges": [check], "booleanRule": {
+                "condition": {"type": "CUSTOM_FORMULA", "values": [{"userEnteredValue": '=$B$2<>"OK"'}]},
+                "format": {"backgroundColor": _rgb("#ea9999")}}}}},
+            {"addConditionalFormatRule": {"index": 2, "rule": {"ranges": [{
+                "sheetId": sheet_id, "startRowIndex": lay["alarm_first"] - 1, "endRowIndex": lay["alarm_last"],
+                "startColumnIndex": 0, "endColumnIndex": 2}], "booleanRule": {
+                "condition": {"type": "CUSTOM_FORMULA", "values": [{"userEnteredValue": f'=$A{lay["alarm_first"]}="alarm"'}]},
+                "format": {"backgroundColor": _rgb("#ea9999")}}}}},
+            _width(sheet_id, 0, 200), _width(sheet_id, 1, 900),
+            _protect(sheet_id, st["name"], [], editors)]
+
+
+def status_cells(spec: dict, info: dict, alarms: list[dict]) -> dict:
+    """A1 -> value for the Status tab: info[key] in column B, then one row per alarm (the rest blank)."""
+    lay = status_layout(spec)
+    out = {a1: ("" if info.get(key) is None else info[key]) for key, a1 in lay["cells"].items()}
+    n = lay["alarm_last"] - lay["alarm_first"] + 1
+    shown = alarms[:n]
+    if len(alarms) > n:
+        shown = alarms[:n - 1] + [{"level": "warn", "message": f"... {len(alarms) - n + 1} more: see the dashboard"}]
+    for i in range(n):
+        a = shown[i] if i < len(shown) else {}
+        out[f"A{lay['alarm_first'] + i}"] = a.get("level", "")
+        out[f"B{lay['alarm_first'] + i}"] = a.get("message", "")
+    return out
+
+
 def _width(sheet_id, idx: int, px: int) -> dict:
     return {"updateDimensionProperties": {
         "range": {"sheetId": sheet_id, "dimension": "COLUMNS", "startIndex": idx, "endIndex": idx + 1},

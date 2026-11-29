@@ -130,7 +130,7 @@ def cfg(tmp_path):
 
 
 def test_build_creates_managed_tabs_and_checks_clean(cfg):
-    for which, titles in (("tracker", ["Track Summary", "QA Sign-up", "_meta"]),
+    for which, titles in (("tracker", ["Status", "Track Summary", "QA Sign-up", "_meta"]),
                           ("flagbook", ["README", "TEMPLATE", "_meta"])):
         f = FakeSheets()
         rep = sheets_setup.build(cfg, f, which, SA)
@@ -287,3 +287,45 @@ def test_drive_write_check_creates_then_trashes_a_marker():
     (m1, u1, k1), (m2, u2, k2) = s.seen
     assert m1 == "POST" and k1["json"]["parents"] == ["FOLDER"] and k1["params"]["supportsAllDrives"] == "true"
     assert m2 == "PATCH" and u2.endswith("/m1") and k2["json"] == {"trashed": True}
+
+
+def test_status_tab_is_first_locked_and_checks_the_heartbeat(cfg):
+    f = FakeSheets()
+    rep = sheets_setup.build(cfg, f, "tracker", SA)
+    assert rep["problems"] == [] and f.meta()["sheets"][0]["properties"]["title"] == "Status"
+    assert f.props["recalculationInterval"] == "MINUTE"
+    check = f.get_value("Status", "B2")
+    assert check.startswith("=IF(B4=") and "3*B5" in check and "STALE" in check
+    assert (f.get_value("Status", "A4"), f.get_value("Status", "A5")) == ("Last heartbeat (UTC)", "Poll interval (s)")
+    spec = sheets.load_spec(sheets.SPEC, sheets_setup.project_values(cfg))
+    lay = sheets.status_layout(spec)
+    assert lay["cells"]["heartbeat"] == "B4" and lay["cells"]["poll_s"] == "B5"
+    assert f.get_value("Status", f"A{lay['alarm_header']}") == "Alarm level"
+    prot = f.sheet("Status")["protectedRanges"]
+    assert len(prot) == 1 and not prot[0]["unprotectedRanges"]
+
+
+def test_status_tab_is_added_to_an_older_tracker(cfg):
+    f = FakeSheets()
+    sheets_setup.build(cfg, f, "tracker", SA)
+    f.batch_update([{"deleteSheet": {"sheetId": sheets_setup.SHEET_IDS["tracker"]["Status"]}}])
+    assert "tracker: tab 'Status' is missing" in sheets_setup.check(
+        sheets.load_spec(sheets.SPEC, sheets_setup.project_values(cfg)), f.meta(), "tracker",
+        sheets_setup.editors_for(cfg, SA))
+    rep = sheets_setup.build(cfg, f, "tracker", SA)
+    assert rep["created"] == ["Status"] and rep["problems"] == []
+
+
+def test_status_cells_fill_alarm_rows_and_clear_the_rest():
+    spec = sheets.load_spec(sheets.SPEC, {"project": {"name": "t"}, "review": {"email_prefix": "QA"},
+                                          "sheets": {"links": {"qa_guide": "", "flag_rows_help": ""}},
+                                          "qa": {"home_url": ""}})
+    lay = sheets.status_layout(spec)
+    n = lay["alarm_last"] - lay["alarm_first"] + 1
+    cells = sheets.status_cells(spec, {"heartbeat": "2026-11-29 10:00:00", "poll_s": 300},
+                                [{"level": "alarm", "message": "m1"}])
+    first = lay["alarm_first"]
+    assert cells["B4"] == "2026-11-29 10:00:00" and cells["B5"] == 300 and cells["B6"] == ""
+    assert (cells[f"A{first}"], cells[f"B{first}"]) == ("alarm", "m1") and cells[f"B{first + 1}"] == ""
+    many = sheets.status_cells(spec, {}, [{"level": "warn", "message": str(i)} for i in range(n + 5)])
+    assert many[f"B{lay['alarm_last']}"].startswith("... 6 more")

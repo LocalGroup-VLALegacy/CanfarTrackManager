@@ -241,7 +241,7 @@ def test_tabs_only_from_calibrating_and_rows_for_every_track(tmp_path, monkeypat
     assert [t.get_value("Track Summary", f"C{r}") for r in range(2, 7)] == ["a", "b", "c", "d", "e"]
     assert b.status()["alarm"] is None and b.status()["drift"] == []
     calls = t.calls
-    b.publish(states)                                           # nothing changed: no tracker write
+    b.publish(states)                                           # nothing changed (no heartbeat either): no tracker write
     assert t.calls == calls + 1                                 # only the protection check's metadata read
 
 
@@ -432,3 +432,35 @@ def test_reopen_without_an_input_goes_back_to_calibrating_and_only_from_done(tmp
     st = until(cfg, root, fake, "p", lambda s: s["iteration"] == 2 and s["stage"] == "AWAITING_REVIEW")
     assert ("DONE", "CALIBRATING") in {(e["from"], e["to"]) for e in read_jsonl(root / "events.jsonl")}
     assert st["reopened"][0]["notes"] == "completed by mistake"
+
+
+def test_status_tab_shows_the_heartbeat_stages_and_alarms(tmp_path, monkeypatch):
+    monkeypatch.setenv("TM_FAKE_SHEETS_DIR", str(tmp_path))
+    b, ctl, states, t, f = bridge_for(tmp_path, {"a": "AWAITING_DATA", "b": "AWAITING_DATA", "c": "DONE"})
+    from trackmanager.sheet_context import _stamp
+    from trackmanager.store import iso, parse_iso
+    now = iso()
+    write_json(ctl.r.heartbeat, {"holder": "sess1", "ts": now, "owner": "op", "poll_s": 300,
+                                 "code": {"trackmanager": {"sha": "abcdef1234567890", "describe": "v0.7"}},
+                                 "cert_not_after": "Dec  6 10:00:00 2026 GMT",
+                                 "archive_alarm": {"consecutive_failures": 3, "last_ok": None, "error": "TAP down"}})
+    b.publish(states)
+    lay = sheets.status_layout(b.spec)
+    val = lambda key: t.get_value("Status", lay["cells"][key])
+    assert val("heartbeat") == _stamp(parse_iso(now)) and val("poll_s") == ctl.cfg.controller.poll_s
+    assert val("holder") == "sess1"
+    assert val("code") == "trackmanager v0.7" and val("stages") == "AWAITING_DATA 2, DONE 1"
+    first = lay["alarm_first"]
+    assert t.get_value("Status", f"A{first}") == "alarm" and "TAP" in t.get_value("Status", f"B{first}")
+    write_json(ctl.r.heartbeat, {"holder": "sess1", "ts": iso(), "owner": "op", "poll_s": 300})
+    b.publish(states)
+    assert t.get_value("Status", f"B{first}") in ("", None)    # the alarm ended: its row is cleared
+
+
+def test_a_tracker_without_a_status_tab_still_gets_its_rows(tmp_path, monkeypatch):
+    monkeypatch.setenv("TM_FAKE_SHEETS_DIR", str(tmp_path))
+    b, ctl, states, t, f = bridge_for(tmp_path, {"a": "DISCOVERED"})
+    t.batch_update([{"deleteSheet": {"sheetId": sheets_setup.SHEET_IDS["tracker"]["Status"]}}])
+    b.publish(states)
+    assert t.get_value("Track Summary", "C2") == "a"            # rows still written
+    assert b.status()["drift"] == ["tracker: tab 'Status' is missing"]   # the alarm says to run init --sheets
