@@ -14,6 +14,12 @@ inputs:
   source: arc_path                          # nrao_link | arc_path (SDM directory or NRAO tar)
   eb_list: archive                          # archive | file:<csv>
   arc_dir: null                             # arc_path + archive tracks: <arc_dir>/<SDM> (directory) or <SDM>.tar
+  fetch:                                    # nrao_link downloads (M6, docs/ingest.md)
+    link_hosts: [nrao.edu]                  # a pasted link must be https on one of these (suffix match)
+    limit_rate: null                        # wget --limit-rate, e.g. 20m
+    max_attempts: 20                        # resumed download attempts per link while each one adds bytes
+    progress_s: 60                          # how often the worker records the bytes downloaded
+    checksums: true                         # check every file against the link's SHA1SUMS (when it has one)
 
 archive:                                    # (M2)
   tap_url: https://data-query.nrao.edu/tap
@@ -61,6 +67,7 @@ qa:
 dashboard:                                  # M5, docs/dashboard.md
   viewers_group: null                       # CADC group with read-only dashboard access (not qa.group)
   refresh_s: 60
+  stale_request_h: 48                       # M6: alarm when a requested SDM has no link after this
 
 review:
   enabled: true                             # false: a verified run goes straight to PROMOTING

@@ -104,7 +104,7 @@ COMPLETE takes effect at once, and the raw data is deleted at DONE. The track's 
    Then start the controller again if it has exited; a sheets project's controller exits once every track is finished.
 3. The track moves to the next iteration:
    - Its promoted splits are renamed to `<science_dir>/<EB>.superseded-<ts>/`, and the approved-QA marker is set aside the same way. Nothing is deleted.
-   - It is staged again from its `/arc` input (`DONE → STAGING`), or recalibrated if the raw data was kept (`DONE → CALIBRATING`). A project that downloads from NRAO has to request the data again (`DONE → AWAITING_DATA`, with M6).
+   - It is staged again from its `/arc` input (`DONE → STAGING`), or recalibrated if the raw data was kept (`DONE → CALIBRATING`). A project that downloads from NRAO has to request the data again (`DONE → AWAITING_DATA`; see `docs/ingest.md`).
    - The run uses the sheet's ticked rows: the flags of the last restart plus any edits.
    - The completion record moves into `state/<EB>.json` `reopened` (a list), and the reviewer gets a new "QA ready" email when it is ready.
 

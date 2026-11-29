@@ -18,6 +18,8 @@ FAILED = {"reason": "failed", "failed_from": S.CALIBRATING, "failed_activity": S
 TRACK_STATES = {
     "discovered": {"stage": S.DISCOVERED},
     "awaiting_data": {"stage": S.AWAITING_DATA, "request_state": "needs_request"},
+    "awaiting_data_requested": {"stage": S.AWAITING_DATA, "request_state": "requested",
+                                "requested_at": "2026-11-20T00:00:00Z"},
     "staging_queued": {"stage": S.STAGING, "activity": S.QUEUED},
     "staging_running": {"stage": S.STAGING, "activity": S.RUNNING},
     "cal_queued": {"stage": S.CALIBRATING, "activity": S.QUEUED},

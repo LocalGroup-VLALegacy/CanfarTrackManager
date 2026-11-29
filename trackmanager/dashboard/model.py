@@ -19,6 +19,7 @@ import statistics
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from .. import links, nrao_bundle
 from .. import states as S
 from ..store import Root, age_s, parse_iso, read_json, read_jsonl
 
@@ -87,6 +88,11 @@ class RunView:
         if self.now is None:
             return age_s(stamp)
         return None if not stamp else (self.now - parse_iso(stamp)).total_seconds()
+
+    @property
+    def stale_request_h(self) -> float:
+        """dashboard.stale_request_h, as the controller last wrote it into summary.json."""
+        return float(self.summary.get("stale_request_h") or STALE_REQUEST_H)
 
     @property
     def poll_s(self) -> float:
@@ -208,6 +214,11 @@ class RunView:
         if w.get("orphans"):
             out.append({"level": "warn", "kind": "workers",
                         "message": f"orphan worker sessions take slots: {', '.join(w['orphans'])}"})
+        stale = [i for i in self.needs_you() if i["item"] == "stale_request"]
+        if stale:
+            out.append({"level": "warn", "kind": "stale_request",
+                        "message": f"{len(stale)} data request(s) older than {self.stale_request_h:g} h with no link: "
+                                   + ", ".join(i["eb"] for i in stale[:3]) + (" …" if len(stale) > 3 else "")})
         disk_blocked = [eb for eb, st in self.ebs.items() if str(st.get("blocked_by") or "").startswith("disk")]
         if disk_blocked:
             out.append({"level": "warn", "kind": "disk",
@@ -235,9 +246,10 @@ class RunView:
                 req = st.get("request_state")
                 if req == "requested":
                     a = self.age(st.get("requested_at"))
-                    if a is not None and a > STALE_REQUEST_H * 3600:
+                    if a is not None and a > self.stale_request_h * 3600:
                         items.append({"eb": eb, "item": "stale_request", "who": "operator",
-                                      "detail": f"requested {a / 3600:.0f} h ago and no link yet"})
+                                      "detail": f"requested {a / 3600:.0f} h ago and no link yet" if a >= 3600
+                                      else f"requested {a / 60:.0f} min ago and no link yet"})
                 else:
                     items.append({"eb": eb, "item": "request_data", "who": "operator",
                                   "detail": f"request the SDM from the NRAO archive: {st.get('archive_url') or '(no archive URL)'}"})
@@ -263,10 +275,48 @@ class RunView:
         return items
 
     # ---- tracks ----------------------------------------------------------
+    def download(self, eb: str, st: dict) -> dict | None:
+        """A running download's progress (fetch_worker's progress.json): {bytes, est_bytes, ts, text}."""
+        if st.get("stage") != S.STAGING or st.get("activity") != S.RUNNING or not st.get("link"):
+            return None
+        p = read_json(self.r.stage_logs(eb, st.get("stage_attempt") or 1) / "progress.json") or {}
+        if not p:
+            return {"text": "downloading (starting)"}
+        got, est = (p.get("bytes") or 0) / 1e9, (p.get("est_bytes") or 0) / 1e9
+        text = f"downloading {got:.1f} / {est:.1f} GB ({100 * got / est:.0f}%)" if est else f"downloading {got:.1f} GB"
+        return {**p, "text": text}
+
+    @property
+    def link_hosts(self) -> list[str]:
+        return list(self.summary.get("link_hosts") or links.DEFAULT_HOSTS)
+
+    def link_wanted(self) -> list[str]:
+        """The tracks a pasted link would start now (links.accepts)."""
+        out = []
+        for eb, row in self.ebs.items():
+            if row.get("stage") in (S.AWAITING_DATA, S.AWAITING_DECISION):
+                if links.accepts(read_json(self.r.state(eb), {}) or None):
+                    out.append(eb)
+        return sorted(out)
+
+    def link_preview(self, url: str, timeout: float = 20) -> dict:
+        """What a pasted link holds and which tracks it would start, read from NRAO before sending:
+        {"rows": [{sdm, eb, stage, starts}], "error": None} or {"rows": [], "error": why,
+        "refused": bool}. Never contains the link."""
+        try:
+            c = nrao_bundle.contents(url, timeout=timeout)
+        except nrao_bundle.LinkError as e:
+            return {"rows": [], "error": str(e), "refused": e.refused}
+        states = [read_json(self.r.state(eb), {}) or None for eb in self.ebs]
+        return {"rows": links.plan(states, c["sdms"]), "error": None, "refused": False, "sums": c["sums"]}
+
     def tracks(self) -> list[dict]:
         rows = []
         for eb, st in sorted(self.ebs.items(), key=lambda kv: ((kv[1].get("queue_position") or 1e9), kv[0])):
-            rows.append({"eb": eb, **st, "actions": S.actions_for({"eb": eb, **st}, verdicts=not self.sheets_on)})
+            full = read_json(self.r.state(eb), {}) or {} if st.get("stage") == S.STAGING else {}
+            dl = self.download(eb, {**full, **st}) if full else None
+            rows.append({"eb": eb, **st, "progress": dl["text"] if dl else None,
+                         "actions": S.actions_for({"eb": eb, **st}, verdicts=not self.sheets_on)})
         return rows
 
     def stage_counts(self) -> dict:
@@ -316,6 +366,7 @@ class RunView:
                 "manifest": read_json(self.r.manifest(eb)),
                 "archive": read_json(self.r.archive_json(eb)),
                 "events": [e for e in self.events() if e.get("eb") == eb],
+                "download": self.download(eb, st), "link": st.get("link"), "link_ok": links.accepts(st),
                 "actions": S.actions_for(st, verdicts=not self.sheets_on) if st else []}
 
     # ---- jobs ------------------------------------------------------------

@@ -11,7 +11,8 @@ What happens, all in one cycle:
   - the track goes to iteration n+1 and on to the first stage that can run it:
       raw/ still on disk (retention.keep_raw_after_done)       -> CALIBRATING / queued
       its input is on /arc (track `path`, or inputs.arc_dir)   -> STAGING / queued (old manifest kept aside)
-      nrao_link source                                         -> AWAITING_DATA, needs_request
+      nrao_link source                                         -> AWAITING_DATA, needs_request (old
+                                                                  manifest kept aside, old link dropped)
       no input at all (placeholder tracks)                     -> CALIBRATING / queued
   - the next run's flags: with the Sheets bridge, the ticked rows of the track's flag sheet when the
     run is submitted (the sheet stayed editable after DONE, so it holds the last restart's rows plus
@@ -71,6 +72,17 @@ def apply(ctl, st, d) -> str:
             write_json(ctl.r.state(eb), st)
         ctl.set_stage(st, S.STAGING, S.QUEUED, f"{why}; staging the raw data again from {inp}")
     elif ctl.cfg.inputs.source == "nrao_link" and (read_json(ctl.r.archive_json(eb)) or {}):
+        man = ctl.r.manifest(eb)
+        if man.exists():   # its sdm_path is gone with raw/; a stale "ok" must not pass the next download
+            record["manifest_before"] = _aside(man, stamp, ".json")
+        try:               # NRAO links expire: the old one is of no use for a new request
+            ctl.r.secret_link(eb).unlink()
+        except FileNotFoundError:
+            pass
+        if st.get("link"):
+            record["link_before"] = st.pop("link")
+        for key in ("requested_at", "requested_by", "fetch_stalls"):
+            st.pop(key, None)
         st.update(request_state="needs_request",
                   archive_url=(read_json(ctl.r.archive_json(eb)) or {}).get("archive_url"))
         ctl.set_stage(st, S.AWAITING_DATA, None, f"{why}; the raw data has to be requested from NRAO again")

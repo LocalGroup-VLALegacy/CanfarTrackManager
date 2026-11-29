@@ -17,10 +17,25 @@ from .. import states as S
 from ..store import log, read_json
 
 
+def start_kept(ctl) -> None:
+    """Every EB the last good sync kept gets a state (DISCOVERED) if it has none: also the EBs that
+    `init` synced before any controller ran. init writes their archive.json, so a later sync never
+    reports them as new. Runs every cycle; one stat per kept EB."""
+    for eb in (read_json(ctl.r.archive_dir / "index.json") or {}).get("kept", []):
+        if read_json(ctl.r.state(eb)) is None:
+            rec = read_json(ctl.r.archive_json(eb))
+            if rec:
+                st = {"eb": eb, "stage": "NEW", "iteration": 1, "attempt": 0, "hold": False,
+                      "spec": {"config": rec.get("config"), "source": "archive", "sdm": rec.get("sdm")}}
+                ctl.set_stage(st, S.DISCOVERED, None, "found by archive sync")
+
+
 def sync(ctl):
     cfg = ctl.cfg
-    if not (archive.enabled(cfg) and archive.due(ctl.r, cfg)):
+    if not archive.enabled(cfg):
         return
+    if not archive.due(ctl.r, cfg):
+        return start_kept(ctl)
     res = archive.sync(ctl.r, cfg)
     if not res.ok:
         n = (read_json(ctl.r.archive_dir / "sync.json") or {}).get("consecutive_failures", 1)
@@ -28,12 +43,7 @@ def sync(ctl):
         if n == 1 or n == archive.ALARM_AFTER:
             ctl.event("-", "archive", "archive", f"sync failed ({n} in a row): {res.error}")
         return
-    for eb in res.new:
-        if read_json(ctl.r.state(eb)) is None:
-            rec = res.kept[eb]
-            st = {"eb": eb, "stage": "NEW", "iteration": 1, "attempt": 0, "hold": False,
-                  "spec": {"config": rec["config"], "source": "archive", "sdm": rec["sdm"]}}
-            ctl.set_stage(st, S.DISCOVERED, None, "found by archive sync")
+    start_kept(ctl)   # new EBs, and kept ones without a state (synced by init)
     for eb, diff in res.changed.items():
         st = read_json(ctl.r.state(eb)) or {}
         stage = st.get("stage", "-")

@@ -21,13 +21,13 @@ not written yet.
 | Staging (`stages/stage_local.py`, `stage_worker.py`): symlink an SDM directory or unpack an NRAO tar into `raw/`, verify it (BDF count, name, TAP size, `Scan.xml` intents against the cfgs), write `stage/manifest.json` | Working (M3); fake backend and real-scheduler checks on the IC10 SDM |
 | Calibrate worker (`workers/calibrate_worker.sh`): fresh workdir, CASA with cgroup limits, verify, QA; it reads the staged SDM and no longer stages | Working; IC10 D test track |
 | Sheets (M4): tracker and template workbook built from `spec_v1.yaml` (`init --sheets`); the bridge mirrors every track each cycle, creates one flag spreadsheet per track in the flags folder when it starts calibrating (copied from the project `TEMPLATE`, whose ticked rows apply from iteration 1; saved to CSV at DONE and never hidden or deleted), stamps sign-ups, turns verdicts into decisions (RESTART uses every ticked row, rebuilt and checked by `flagcmds.py`), checks protections; `appsscript/ReviewNotifications.gs` emails reviewers; operator `reopen` reruns a DONE track | Complete 2026-11-25: run live on test spreadsheets (`docs/sheets_setup.md`); reviewer-refusal check and QA Guide deferred to M7 |
-| Archive sync from NRAO TAP, preflight against the project cfgs, `init` setup report, `include` / `recheck` actions | Working (M2) on recorded 24B-224 fixtures and live TAP; archive tracks stop at `AWAITING_DATA` (M6), or go to `STAGING` when `inputs.source` is `arc_path` |
+| Archive sync from NRAO TAP, preflight against the project cfgs, `init` setup report, `include` / `recheck` actions | Working (M2) on recorded 24B-224 fixtures and live TAP; archive tracks wait at `AWAITING_DATA` for the NRAO request and link (M6), or go to `STAGING` when `inputs.source` is `arc_path` |
 | Retention: trim `work/` after each verified run, drop old splits on restart, PROMOTING moves splits to `science_dir` and deletes `raw/` (verified; a `raw/` that will not delete keeps the track in PROMOTING), `provenance.json` cites the raw manifest, image, CASA, pipeline and ReductionPipeline versions | Working on the fake backend; the real-track run is the M3 acceptance run |
 | QA for reviewers: every iteration in `qa.products_dir/<EB>/iter_<n>/`, group read for `qa.group`, QA home and per-track index pages, ARC files links, QAPlotter nav fix | Working on the fake backend; ARC serving checked by hand; reviewer-account check pending (`docs/qa_access.md`) |
 | Project job log (`jobs/jobs.csv`, `jobs.log`, `python -m trackmanager.jobs`) and track log (`state/tracks.csv`) | Working on the fake backend |
 | Disk gate (`disk.py`): `controller.quota_tb` minus a per-phase model of every track's footprint, `min_free_tb` kept free | Working (M3); real-scheduler check on the IC10 SDM |
-| `fetch_raw` (NRAO download) | Not written (M6) |
-| `project.yaml` loader and the 10-stage state machine (`config.py`, `states.py`) | Working (M1); `DISCOVERED` has its handler (M2); `STAGING` has its handler (M3); `AWAITING_DATA` is in the table but has none yet (M6) |
+| NRAO ingest (M6, `docs/ingest.md`): `requested` action and stale-request alarm, link paste (dashboard or `python -m trackmanager.link`) kept in `secrets/links/`, `fetch_raw` (`stages/fetch_raw.py`, `fetch_worker.py`): resumable `wget -r --continue`, resumed automatically while attempts add bytes, then the staging checks; one link holding several EBs (one NRAO request) starts all of them, each session fetching only its own SDM, checked against the link's `SHA1SUMS` (`nrao_bundle.py`); `reopen` of a DONE track requests the data again | Done 2026-11-29: live on two 20A-346 EBs from one NRAO link (both downloaded and checked, one calibrated and passed to DONE; the other hit a ReductionPipeline NumPy 2 bug, since fixed). Download resume is tested with a fake NRAO server only; a link pasted by a second operator account is untested |
+| `project.yaml` loader and the 10-stage state machine (`config.py`, `states.py`) | Working (M1); `DISCOVERED` has its handler (M2); `STAGING` has its handler (M3); `AWAITING_DATA` is driven by operator input (M6); no edge of the table is pending |
 | Dashboard (M5): panel app each member runs in their own notebook session (`notebooks/Dashboard.ipynb`), `status.html` written each cycle for viewers, two-tier group access (`access.py`), actions limited to what the controller will apply, owner-only controller relaunch | Done 2026-11-26 for the owner (live check passed); group ACLs and the second-account checks in `docs/dashboard.md` not yet run |
 
 ## Layout
@@ -70,7 +70,7 @@ scripts/             run_controller.sh, submit_controller.sh, pydeps.sh, probe.s
 examples/            project.yaml examples (fake backend, placeholder workers, queue test, IC10 calibrate, archive sync)
 tests/               state table, config, scheduler, archive, preflight, init tests; fake-backend fault-injection, stage and discovery tests; offline Sheets tests
 tests/fixtures/      recorded TAP result and old-sheet rows for 24B-224, a synthetic project, small pipeline cfgs
-docs/                submission scheme and attempt lifecycle diagrams; qa_access.md; sheets_setup.md (Google setup); dashboard.md
+docs/                submission scheme and attempt lifecycle diagrams; qa_access.md; sheets_setup.md (Google setup); dashboard.md; ingest.md (NRAO request, link, download)
 notebooks/           Dashboard.ipynb (outputs cleared before commit)
 ```
 
@@ -91,6 +91,8 @@ python -m trackmanager.status --root /arc/projects/<space>/<run>
 python -m trackmanager.access --project <project.yaml> [--apply]   # group access for other members
 python -m trackmanager.decide --root <run> --eb <EB> --action restart --flags flags.txt --refant-ignore ea26
 python -m trackmanager.decide --root <run> --eb <EB> --action pass
+python -m trackmanager.decide --root <run> --eb <EB> --action requested   # SDM requested at NRAO (docs/ingest.md)
+python -m trackmanager.link --root <run> [--eb <EB>]                     # paste the emailed link (hidden prompt); starts every EB in it
 python -m trackmanager.decide --root <run> --eb <EB> --action retry|skip|needs_manual   # from AWAITING_DECISION
 python -m trackmanager.decide --root <run> --eb <EB> --action include   # a skip candidate (short or tiny EB) goes on
 python -m trackmanager.decide --root <run> --eb <EB> --action recheck   # rerun preflight after fixing a cfg
@@ -108,7 +110,7 @@ has it; `scripts/run_controller.sh` installs a pinned copy in headless sessions)
 | Stage | Who acts | Progress inside it |
 |---|---|---|
 | `DISCOVERED` | controller | archive sync creates it; preflight runs here and decides the next stage |
-| `AWAITING_DATA` ✋ | operator | `request_state`: `needs_request` → `requested` (M6) |
+| `AWAITING_DATA` ✋ | operator | `request_state`: `needs_request` → `requested` (+ `requested_at`); the pasted link moves it to `STAGING` |
 | `STAGING` | worker | `activity`: `queued` / `running`; `stage_attempt`; `stage/manifest.json` |
 | `CALIBRATING` | worker | `activity`: `queued` / `running` / `publishing` |
 | `AWAITING_REVIEW` ✋ | reviewer | `hold` for MANUAL REVIEW / HELP REQUESTED |
@@ -139,7 +141,8 @@ it failed in. Queued tracks show `queue_position` and `blocked_by` in `state/<EB
 | `project.vla_project_codes`, `inputs` | VLA project codes to sync; `source` (`nrao_link` or `arc_path`) and `eb_list` (`archive`, or `file:<csv>` as an allow-list) |
 | `archive` | `tap_url` (`https://…/tap`, or `file://<csv[.gz]>` for fixtures), `poll_h`, `bands_ghz`, `include_ebs` / `exclude_ebs` (SDM name or EB id), `min_duration_min`, `size_calibration`; `cones` is accepted but not used yet |
 | `sheets` | `enabled`, `tracker_id`, `flagbook_id`, `credentials` (service-account key, mode 600), `editors` (humans who may edit protected ranges), `links.qa_guide` / `flag_rows_help`, `drop_done_tabs_after_d`, `protection_check_cycles`; setup in `docs/sheets_setup.md`. With sheets on, the controller runs until every track is terminal |
-| `project.group`, `dashboard` | operators' CADC group; `viewers_group` (read-only dashboard; not `qa.group`) and `refresh_s` (`docs/dashboard.md`) |
+| `project.group`, `dashboard` | operators' CADC group; `viewers_group` (read-only dashboard; not `qa.group`), `refresh_s` and `stale_request_h` (`docs/dashboard.md`) |
+| `inputs.fetch` | NRAO downloads: `link_hosts`, `limit_rate`, `max_attempts`, `progress_s`, `checksums` (`docs/ingest.md`) |
 | `tracks` | tracks seeded from the file (tests, the IC10 run): `eb`, `priority`, `config`, `path` (SDM directory or tar) |
 
 Relative paths are taken from `project.root`; `--root` overrides it.

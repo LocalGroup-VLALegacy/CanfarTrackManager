@@ -216,3 +216,13 @@ def test_submitted_controllers(tmp_path):
     def down():
         raise RuntimeError("platform down")
     assert v.submitted_controllers(down) is None
+
+
+def test_stale_request_alarm_and_threshold(tmp_path):
+    """M6: a request with no link after dashboard.stale_request_h is an alarm too (Phase 4 acceptance)."""
+    v = RunView(make_root(tmp_path, ebs=EBS), now=NOW)
+    stale = [a for a in v.alarms() if a["kind"] == "stale_request"]
+    assert len(stale) == 1 and stale[0]["level"] == "warn" and "stale" in stale[0]["message"]
+    v = RunView(make_root(tmp_path / "low", ebs=EBS, stale_request_h=1), now=NOW)  # the controller writes it
+    assert {i["eb"] for i in v.needs_you() if i["item"] == "stale_request"} == {"stale", "fresh"}
+    assert "2 data request(s) older than 1 h" in [a for a in v.alarms() if a["kind"] == "stale_request"][0]["message"]

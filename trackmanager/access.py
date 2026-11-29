@@ -29,7 +29,7 @@ from . import config as projconfig
 
 MONITOR_DIRS = ("state", "jobs", "controller", "tracks", "archive", "reports")
 MONITOR_FILES = ("events.jsonl", "status.html", "project.yaml")
-STANDARD_DIRS = MONITOR_DIRS + ("inbox/decisions", "inbox/archive")
+STANDARD_DIRS = MONITOR_DIRS + ("inbox/decisions", "inbox/archive", "inbox/links")
 
 
 @dataclass(frozen=True)
@@ -64,6 +64,8 @@ def grants(cfg: projconfig.ProjectConfig) -> list[Grant]:
                          why="operators: read everything, write inbox/decisions (and run the controller)"))
         out.append(Grant(root / "inbox" / "decisions", ops, "rwX", default=True,
                          why="operators: dashboard actions (also inherited from the root; checked on its own)"))
+        out.append(Grant(root / "inbox" / "links", ops, "rwX", default=True,
+                         why="operators: pasted NRAO download links (M6; never viewers, never other)"))
         for d in data_dirs:
             if not _is_within(d, root):
                 out.append(Grant(d, ops, "rwX", default=True, recursive=True, why="operators: QA and science data"))

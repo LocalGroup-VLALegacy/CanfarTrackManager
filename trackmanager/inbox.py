@@ -98,6 +98,13 @@ def apply(ctl):
         elif st and action == "skip" and st["stage"] in (states.AWAITING_DECISION, states.AWAITING_DATA):
             ctl.set_stage(st, states.SKIPPED, None, f"operator skip ({d.get('by', '?')})")
             result = "applied"
+        elif st and action == "requested" and st["stage"] == states.AWAITING_DATA:
+            again = st.get("request_state") == "requested"
+            st.update(request_state="requested", requested_at=iso(), requested_by=d.get("by", "?"))
+            write_json(ctl.r.state(eb), st)
+            ctl.event(eb, st["stage"], st["stage"],
+                      f"data {'re-' if again else ''}requested at NRAO ({d.get('by', '?')})")
+            result = "applied"
         elif st and action == "needs_manual" and st["stage"] == states.AWAITING_DECISION:
             ctl.set_stage(st, states.NEEDS_MANUAL, None, f"operator: needs manual work ({d.get('by', '?')}"
                           + (f": {d['notes']})" if d.get("notes") else ")"))

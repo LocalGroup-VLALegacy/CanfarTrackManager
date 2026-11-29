@@ -44,6 +44,7 @@ def test_plan_shape(tmp_path):
     assert g[("inbox", "view")].perms == ""  # viewers: removed
     assert g[("secrets", "ops")].perms == "" and g[("secrets", "view")].perms == ""
     assert g[("inbox/decisions", "ops")].perms == "rwX"  # also inherited from the root; checked on its own
+    assert g[("inbox/links", "ops")].perms == "rwX" and ("inbox/links", "view") not in g  # M6: links never to viewers
 
 
 def test_viewers_group_must_differ_from_qa_and_operators(tmp_path):

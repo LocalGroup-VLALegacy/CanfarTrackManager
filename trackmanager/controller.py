@@ -71,23 +71,23 @@ from pathlib import Path
 
 from . import access, archive
 from . import config as projconfig
-from . import disk, inbox, qa, scheduler, sheets_bridge
+from . import disk, inbox, links, qa, scheduler, sheets_bridge
 from . import jobs as joblog
 from . import states as S
-from .stages import calibrate, discover, promote, qa_publish, stage_local
+from .stages import calibrate, discover, promote, qa_publish, stage_local, staging
 from .backend import LIVE, make_backend
 from .store import Root, age_s, append_jsonl, iso, log, read_json, read_jsonl, write_json
 
 REPO = Path(__file__).resolve().parent.parent
 # What the cycle does for a track, by (stage, activity) or by stage. Submitting is separate:
 # queued tracks of a worker stage go through SUBMITTERS once the scheduler admits them.
-# M6 adds `fetch_raw` beside `stage_local` under STAGING.
+# STAGING goes through stages/staging.py: fetch_raw (pasted NRAO link) or stage_local (M6).
 HANDLERS = {S.DISCOVERED: discover.run,
-            (S.STAGING, S.RUNNING): stage_local.reconcile,
+            (S.STAGING, S.RUNNING): staging.reconcile,
             (S.CALIBRATING, S.RUNNING): calibrate.reconcile,
             (S.CALIBRATING, S.PUBLISHING): qa_publish.run,
             S.PROMOTING: promote.run}
-SUBMITTERS = {S.STAGING: stage_local.submit, S.CALIBRATING: calibrate.submit}
+SUBMITTERS = {S.STAGING: staging.submit, S.CALIBRATING: calibrate.submit}
 
 
 def run_owner() -> str:
@@ -364,6 +364,7 @@ class Controller:
         if self.bridge:
             self.bridge.ingest()  # sign-ups; verdicts -> inbox/, applied just below
         inbox.apply(self)
+        links.apply(self)  # M6: pasted NRAO links (after decisions, so a same-cycle skip wins)
         states = {eb: self.load_state(eb) for eb in self.track_ids()}
         for st in states.values():
             handler = HANDLERS.get((st["stage"], st.get("activity"))) or HANDLERS.get(st["stage"])
@@ -478,6 +479,8 @@ class Controller:
                                     "status_url": qa.qa_url(self, self.r.path / "status.html"),
                                     "access": self.access_status,
                                     "owner": self.owner,
+                                    "stale_request_h": self.cfg.dashboard.stale_request_h,
+                                    "link_hosts": list(self.cfg.inputs.fetch.link_hosts),
                                     "ebs": {eb: self.summary_row(st) for eb, st in states.items()}})
         try:
             qa.write_index(self, states)

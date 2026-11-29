@@ -49,10 +49,21 @@ class ProjectCfg:
 
 
 @dc.dataclass
+class FetchCfg:                         # M6, docs/ingest.md
+    link_hosts: list = dc.field(default_factory=lambda: ["nrao.edu"])  # a pasted link's host must end with one
+    limit_rate: str | None = None       # wget --limit-rate, e.g. "20m" (also used to slow a test download)
+    max_attempts: int = 20              # download attempts per link while each one adds bytes (auto-resume)
+    progress_s: float = 60              # how often the worker records bytes downloaded (progress.json)
+    checksums: bool = True              # check each file against the link's SHA1SUMS when it has one
+
+
+@dc.dataclass
 class InputsCfg:
     source: str = "arc_path"            # nrao_link | arc_path
     eb_list: str = "archive"            # archive | file:<csv>
     arc_dir: str | None = None          # arc_path + archive tracks: <arc_dir>/<SDM> (directory) or <SDM>.tar
+    fetch: FetchCfg = dc.field(default_factory=FetchCfg)   # nrao_link downloads (M6)
+
 
 
 @dc.dataclass
@@ -128,6 +139,7 @@ class QaCfg:
 class DashboardCfg:                     # M5 (docs/dashboard.md)
     viewers_group: str | None = None    # CADC group with read-only dashboard access (not qa.group)
     refresh_s: int = 60
+    stale_request_h: float = 48         # M6: a requested SDM with no link after this raises an alarm
 
 
 @dc.dataclass
@@ -339,6 +351,10 @@ class ProjectConfig:
         need(re.fullmatch(r"[A-Za-z0-9]+", self.project.session_prefix or ""),
              "project.session_prefix must be letters and digits")
         need(self.inputs.source in ("nrao_link", "arc_path"), "inputs.source must be nrao_link or arc_path")
+        f = self.inputs.fetch
+        need(isinstance(f.link_hosts, list) and f.link_hosts and all(isinstance(h, str) and h for h in f.link_hosts),
+             "inputs.fetch.link_hosts must be a non-empty list of host names")
+        need(isinstance(f.max_attempts, int) and f.max_attempts >= 1, "inputs.fetch.max_attempts must be >= 1")
         need(self.inputs.eb_list == "archive" or self.inputs.eb_list.startswith("file:"),
              "inputs.eb_list must be 'archive' or 'file:<csv>'")
         need(self.pipeline.workdir in ("arc", "scratch", "auto"), "pipeline.workdir must be arc, scratch or auto")

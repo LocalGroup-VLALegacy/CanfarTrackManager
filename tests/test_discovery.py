@@ -130,3 +130,19 @@ def test_second_sync_is_not_due_within_poll_h_and_config_tracks_still_work(tmp_p
     assert read_json(root / "state" / "cfgtrack.json")["stage"] in ("CALIBRATING", "PROMOTING", "DONE")
     n_found = sum(e["reason"] == "found by archive sync" for e in events(root))
     assert n_found == 5                                   # synced once, not every cycle
+
+
+def test_ebs_synced_by_init_become_tracks_when_the_controller_starts(tmp_path):
+    """init syncs before any controller runs (it writes archive.json, no state). The controller's own
+    sync is then not due for poll_h, and would not call those EBs new anyway: they must still start.
+    Found on the M6 live root (2026-11-27)."""
+    import subprocess
+    import sys
+    cfg, root = project(tmp_path)
+    p = subprocess.run([sys.executable, "-m", "trackmanager.init", "--project", str(cfg), "--root", str(root),
+                        "--no-path-check"], cwd=SKEL, capture_output=True, text=True)
+    assert (root / "archive" / "index.json").exists(), p.stdout + p.stderr
+    assert not list((root / "state").glob("99A*.json"))
+    run(cfg, root, cycles=2)
+    assert st(root, 1)["stage"] == "AWAITING_DATA" and st(root, 6)["stage"] == "AWAITING_DATA"
+    assert sum(e["reason"] == "found by archive sync" for e in events(root)) == 5

@@ -170,3 +170,103 @@ def test_clicking_a_row_selects_it(tmp_path):
     row = list(d.jobs.value["key"]).index("fail#i1a1")
     Dashboard._pick(d.jobs, SimpleNamespace(row=row), "key", d.log_job)
     assert d.log_job.value == "fail#i1a1"
+
+
+def fake_link(monkeypatch, sdms=None, error=None):
+    """What the pasted link holds, as nrao_bundle.contents would read it from NRAO."""
+    from trackmanager import nrao_bundle
+
+    def contents(url, timeout=30):
+        if error:
+            raise error
+        return {"sdms": sdms or {}, "sums": True, "source": "SHA1SUMS"}
+    monkeypatch.setattr(nrao_bundle, "contents", contents)
+
+
+def test_link_box_sends_a_link_and_shows_download_progress(tmp_path, monkeypatch):
+    """M6: the link box appears only where the controller takes a link; the field is cleared after
+    sending, and a running download's progress shows in the table and the track detail."""
+    from trackmanager.dashboard.app import Dashboard
+    fake_link(monkeypatch, {"req": "P/o1/req/"})
+    url = "https://dl-dsoc.nrao.edu/anonymous/7777777/x/"
+    dl = {"stage": "STAGING", "activity": "running", "stage_attempt": 2, "config": "B",
+          "link": {"host": "dl-dsoc.nrao.edu", "sha12": "abcdef012345", "by": "alice", "at": "2026-11-27T00:00:00Z"}}
+    ebs = {**EBS, "dl": dl}
+    r = make_root(tmp_path, ebs=ebs)
+    for eb, st in ebs.items():
+        write_json(r.state(eb), {"eb": eb, "attempt": 1, "iteration": 1, **st})
+    write_json(r.stage_logs("dl", 2) / "progress.json", {"bytes": 4.2e9, "est_bytes": 16.9e9, "start_bytes": 1e9,
+                                                         "ts": "2026-11-27T01:00:00Z"})
+    d = Dashboard(r.path, refresh_s=0)
+    row = d.tracks.value.set_index("eb").loc["dl"]
+    assert row["progress"] == "downloading 4.2 / 16.9 GB (25%)"
+    d.eb_select.value = "dl"
+    assert not d.link_box.visible and "downloading 4.2 / 16.9 GB" in d.track_md.object
+    assert "#abcdef012345" in d.track_md.object
+    d.eb_select.value = "req"
+    assert d.link_box.visible and "archive page" in d.track_md.object
+    d.link.value = "http://not-https.example/x/"
+    d.send_link()
+    assert "Not sent" in d.link_msg.object and d.link.value == "" and not d.written
+    d.link.value = url
+    d.send_link()
+    sent = read_json(r.inbox_links / d.written[-1])
+    assert sent["url"] == url and sent["eb"] == "req" and d.link.value == ""
+    assert "7777777" not in d.link_msg.object and "`req`: **starts**" in d.link_msg.object
+    d.eb_select.value = "fail"                     # a failed calibration takes no link
+    assert not d.link_box.visible
+
+
+def test_one_link_for_several_ebs_from_the_overview(tmp_path, monkeypatch):
+    """M6: one NRAO link can hold several EBs. The Overview's box takes it without a track; the
+    dashboard reads what the link holds and says which EBs start, and refuses a link that starts none."""
+    from trackmanager import nrao_bundle
+    from trackmanager.dashboard.app import Dashboard
+    url = "https://dl-dsoc.nrao.edu/anonymous/7777777/"
+    ebs = {**EBS, "req2": {**EBS["req"]}}
+    r = make_root(tmp_path, ebs=ebs)
+    for eb, st in ebs.items():
+        write_json(r.state(eb), {"eb": eb, "attempt": 1, "iteration": 1, **st})
+    d = Dashboard(r.path, refresh_s=0)
+    assert d.ov_link_box.visible
+    fake_link(monkeypatch, {"req": "P/o1/req/", "req2": "P/o2/req2/", "done": "P/o3/done/"})
+    d.ov_link.value = url
+    d.ov_send_link_btn.clicks += 1
+    sent = read_json(r.inbox_links / d.written[-1])
+    assert sent["eb"] is None and sent["url"] == url and d.ov_link.value == ""
+    m = d.ov_link_msg.object
+    assert "holds 3 EB(s)" in m and "`req`: **starts**" in m and "`req2`: **starts**" in m
+    assert "`done`: not used (DONE)" in m and "7777777" not in m
+    n = len(d.written)
+    fake_link(monkeypatch, {"done": "P/o3/done/"})
+    d.ov_link.value = url
+    d.send_link(eb=None)
+    assert "no EB in this link is waiting for data" in d.ov_link_msg.object and len(d.written) == n
+    fake_link(monkeypatch, error=nrao_bundle.LinkError(410, "HTTP 410 gone"))
+    d.ov_link.value = url
+    d.send_link(eb=None)
+    assert "NRAO refused the link (HTTP 410 gone)" in d.ov_link_msg.object and len(d.written) == n
+    fake_link(monkeypatch, {"req2": "P/o2/req2/"})        # pasted for a track the link does not hold
+    d.eb_select.value = "req"
+    d.link.value = url
+    d.send_link()
+    assert "not `req`" in d.link_msg.object and len(d.written) == n
+    fake_link(monkeypatch, error=nrao_bundle.LinkError(None, "no answer from the server (timed out)"))
+    d.link.value = url
+    d.send_link()                                         # unreadable from here: the controller decides
+    assert len(d.written) == n + 1 and "could not be read from here" in d.link_msg.object
+
+
+def test_the_refresh_timer_runs_in_the_browser(tmp_path):
+    """The periodic refresh is a browser-side Ticker whose ticks reach Python like a click: a kernel-side
+    periodic callback (pn.state.add_periodic_callback) stalls the page's widgets in a notebook."""
+    from trackmanager.dashboard import app
+    r = make_root(tmp_path, ebs=EBS)
+    d = app.Dashboard(r.path, refresh_s=60).start_refresh()
+    assert isinstance(d._periodic, app.Ticker) and d._periodic in d.layout.objects
+    assert d._periodic.period_s == 60
+    calls = []
+    d.refresh = lambda: calls.append(1)
+    d._periodic.ticks += 1
+    assert calls == [1]
+    assert app.Dashboard(r.path, refresh_s=0).start_refresh()._periodic is None
