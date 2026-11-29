@@ -385,6 +385,7 @@ class Controller:
         self.cycle_cache = {}
         if self.cycle_n == 1 or self.cycle_n % 12 == 0:
             self.check_access()
+        self.cfg.reload_limits()  # picks up project codes added to project.yaml (archive.scope)
         discover.sync(self)  # archive tracks (DISCOVERED) before requests and config tracks
         for e in self.cfg.track_specs():  # config tracks enter the queue before any requests
             self.load_state(e["eb"])

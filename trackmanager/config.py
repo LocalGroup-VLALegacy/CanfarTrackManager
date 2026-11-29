@@ -338,8 +338,8 @@ class ProjectConfig:
                       c.quota_tb, self.pipeline.disk_factor, c.quota_frac, self.retention.keep_calibrator_splits)
 
     def reload_limits(self) -> Limits:
-        """Re-read the limits from the file this config came from; keep the current ones if the
-        file can't be read or no longer validates."""
+        """Re-read the limits (and the archive scope: project codes, filters) from the file this
+        config came from; keep the current ones if the file can't be read or no longer validates."""
         if not self.path:
             return self.limits()
         try:
@@ -352,6 +352,10 @@ class ProjectConfig:
         self.controller.min_free_tb = fresh.controller.min_free_tb
         self.controller.quota_tb = fresh.controller.quota_tb
         self.controller.quota_frac = fresh.controller.quota_frac
+        # what the archive sync selects: project codes can be added while the controller runs
+        self.project.vla_project_codes = fresh.project.vla_project_codes
+        self.archive = fresh.archive
+        self.inputs.eb_list = fresh.inputs.eb_list
         self.pipeline.disk_factor = fresh.pipeline.disk_factor
         return self.limits()
 

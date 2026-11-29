@@ -146,3 +146,33 @@ def test_ebs_synced_by_init_become_tracks_when_the_controller_starts(tmp_path):
     run(cfg, root, cycles=2)
     assert st(root, 1)["stage"] == "AWAITING_DATA" and st(root, 6)["stage"] == "AWAITING_DATA"
     assert sum(e["reason"] == "found by archive sync" for e in events(root)) == 5
+
+
+def test_a_changed_archive_scope_syncs_at_once_and_never_removes_tracks(tmp_path):
+    """M7 step 3b: editing the project codes or filters makes the next sync due without waiting
+    poll_h; EBs a narrower scope drops stay tracks."""
+    first = "99A-001.sb1001.eb2001.60000.10000000000"
+    cfg, root = project(tmp_path, archive={"exclude_ebs": [first]})
+    run(cfg, root)
+    assert st(root, 1) is None and st(root, 6)["stage"] == "AWAITING_DATA"
+    data = yaml.safe_load(cfg.read_text())
+    data["archive"]["exclude_ebs"] = []
+    cfg.write_text(yaml.safe_dump(data))
+    run(cfg, root)                                           # poll_h has not passed: due only because the scope changed
+    assert st(root, 1)["stage"] == "AWAITING_DATA"
+    data["archive"]["exclude_ebs"] = [first]
+    cfg.write_text(yaml.safe_dump(data))
+    run(cfg, root)
+    assert st(root, 1)["stage"] == "AWAITING_DATA"           # excluded again, but never removed
+
+
+def test_reload_picks_up_new_project_codes(tmp_path):
+    from trackmanager import archive
+    from trackmanager import config as projconfig
+    cfg_path, root = project(tmp_path)
+    cfg = projconfig.load(cfg_path, check_paths=False)
+    data = yaml.safe_load(cfg_path.read_text())
+    data["project"]["vla_project_codes"] = ["99A-001", "26A-247"]
+    cfg_path.write_text(yaml.safe_dump(data))
+    cfg.reload_limits()
+    assert archive.codes(cfg) == ["99A-001", "26A-247"]
