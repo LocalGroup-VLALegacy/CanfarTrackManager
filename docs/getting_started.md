@@ -80,17 +80,16 @@ It exits 1 while any EB fails preflight. Fix the cfgs and rerun until it exits 0
    belong to the drive.
 
 **Per project.**
-1. In Google Drive, make a folder (or use an existing one). In it, create two **blank**
-   spreadsheets, `<project> Tracks` and `<project> Flags`, so that you own them.
+1. In Google Drive, make a folder (or use an existing one), and in it one **blank** spreadsheet,
+   `<project> Tracks`, so that you own it (its "QA ready" script runs as you).
 2. Share the folder with the service account's email as **Editor**, with "Notify" unticked. The
-   spreadsheets inherit the sharing.
+   spreadsheet inherits the sharing.
 3. In `project.yaml`:
    ```yaml
    sheets:
      enabled: true
      tracker_id: <the Tracks URL between /d/ and /edit>
-     flagbook_id: <the Flags URL between /d/ and /edit>
-     flags_folder_id: <the folder URL after /folders/>   # one flag spreadsheet per track is made here
+     flags_folder_id: <the folder URL after /folders/>   # per-track flag sheets and the template workbook go here
      credentials: /arc/projects/<space>/secrets/<key>.json
      editors: [<your Google account>, <other operators>]
    ```
@@ -99,14 +98,15 @@ It exits 1 while any EB fails preflight. Fix the cfgs and rerun until it exits 0
    ```bash
    python -m trackmanager.init --project <root>/project.yaml --sheets
    ```
-   It builds and locks the tabs, checks that the folder is writable, and reports any problem.
-   Rerunning is safe.
+   The first run creates the template workbook, `<project> flag template`, in the folder and prints
+   its id: set `sheets.flagbook_id` to it and run the command again. It builds and locks the tabs,
+   checks that the folder is writable, and reports any problem. Rerunning is safe.
 5. The "QA ready" email: in the Tracks spreadsheet, **Extensions → Apps Script**, paste
    `appsscript/ReviewNotifications.gs`, save, run `installTrigger()` once, and grant the
    permissions.
 6. Share the Tracks spreadsheet and the folder with the reviewers as **Editor**. The protections
    limit what they can change.
-7. Optional: put the project's common flags into the hidden `TEMPLATE` tab of the Flags spreadsheet
+7. Optional: add the project's common flags to the `TEMPLATE` tab of the template workbook
    (`sheets_setup.md`, "The project's flag template").
 
 Keep the spreadsheet locale English (`en_US` or `en_CA`).

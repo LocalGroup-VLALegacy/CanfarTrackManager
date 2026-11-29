@@ -247,20 +247,22 @@ def test_init_sheets_step(tmp_path, cfg):
 
 
 def test_init_repairs_a_template_that_was_typed_into_and_unlocked(cfg):
-    """2026-11-24, live: a reviewer typed a flag row and RESTART into TEMPLATE (then visible, with
-    reviewer-editable cells). Rerunning the build hides it, locks it to operators and clears the
-    verdict; flag rows are the project's defaults and stay."""
+    """2026-11-24, live: a reviewer typed a flag row and RESTART into TEMPLATE (then with
+    reviewer-editable cells). Rerunning the build locks it to the editors and clears the verdict;
+    flag rows are the project's defaults and stay. A TEMPLATE hidden by the M4 layout is shown
+    again (M7: editors add the project's default flags there)."""
     f = FakeSheets()
     sheets_setup.build(cfg, f, "flagbook", SA)
     sh = f.sheet("TEMPLATE")
-    sh["properties"]["hidden"] = False
+    assert not sh["properties"].get("hidden")
+    sh["properties"]["hidden"] = True
     sh["protectedRanges"][0]["unprotectedRanges"] = [sheets._grid(202, a) for a in ("D7:O150", "M1", "O1")]
     for a1, v in (("M1", "RESTART"), ("D7", True), ("E7", "TEST"), ("F7", "IC10*"), ("H7", 2)):
         f.set_value("TEMPLATE", a1, v)
     rep = sheets_setup.build(cfg, f, "flagbook", SA)
     assert rep["problems"] == [] and len(rep["repaired"]) == 3, rep
     assert rep["repaired"][2].startswith("cleared M1 ") and "E7" not in rep["repaired"][2]
-    assert f.sheet("TEMPLATE")["properties"]["hidden"] is True
+    assert rep["repaired"][1] == "shown" and not f.sheet("TEMPLATE")["properties"]["hidden"]
     assert f.get_value("TEMPLATE", "M1") is None
     assert (f.get_value("TEMPLATE", "D7"), f.get_value("TEMPLATE", "E7")) == (True, "TEST")   # default row kept
     assert f.get_value("TEMPLATE", "R7").startswith("=IF(")         # formulas kept
@@ -329,3 +331,20 @@ def test_status_cells_fill_alarm_rows_and_clear_the_rest():
     assert (cells[f"A{first}"], cells[f"B{first}"]) == ("alarm", "m1") and cells[f"B{first + 1}"] == ""
     many = sheets.status_cells(spec, {}, [{"level": "warn", "message": str(i)} for i in range(n + 5)])
     assert many[f"B{lay['alarm_last']}"].startswith("... 6 more")
+
+
+def test_init_creates_the_template_workbook_once_when_flagbook_id_is_unset(tmp_path):
+    cfg = config.load(project(tmp_path, flagbook_id=None), check_paths=False)   # valid without it
+    root, drive = Root(cfg.root), FakeDrive("FOLDER")
+    fakes = {"T": FakeSheets(spreadsheet_id="T")}
+    client = lambda sid: fakes.get(sid) or FakeSheets.REGISTRY[sid]
+    lines, code = init.sheets_step(cfg, root, make_client=client, drive=drive)
+    made = [f for f in drive.files.values()]
+    assert len(made) == 1 and made[0]["name"] == "VVINGS-test flag template"
+    fid = made[0]["id"]
+    assert code == 1 and any(f"ACTION: set sheets.flagbook_id: {fid}" in ln for ln in lines), lines
+    book = FakeSheets.REGISTRY[fid]
+    assert "TEMPLATE" in [s["properties"]["title"] for s in book.meta()["sheets"]]
+    assert not book.sheet("TEMPLATE")["properties"].get("hidden")
+    lines, code = init.sheets_step(cfg, root, make_client=client, drive=drive)       # rerun: found, not made again
+    assert len(drive.files) == 1 and any(f"template workbook {fid}: found" in ln for ln in lines)

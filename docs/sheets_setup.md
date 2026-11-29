@@ -1,6 +1,6 @@
 # Google Sheets: how a project uses them
 
-Each project has a **tracker** spreadsheet (`Track Summary`, `QA Sign-up`), a **template workbook** (`README` and the project's flag `TEMPLATE`), and a Drive **flags folder** in which the controller creates **one flag spreadsheet per track**. The controller writes them through a Google Cloud **service account**. Reviewers sign up in the tracker, and give flags and verdicts in each track's own sheet; a "QA ready" email (Apps Script) tells them when. See plan §3.5 for the layout.
+Each project has a **tracker** spreadsheet (`Track Summary`, `QA Sign-up`), a **template workbook** (`README` and the project's flag `TEMPLATE`; `init --sheets` creates it in the flags folder), and a Drive **flags folder** in which the controller creates **one flag spreadsheet per track**. The controller writes them through a Google Cloud **service account**. Reviewers sign up in the tracker, and give flags and verdicts in each track's own sheet; a "QA ready" email (Apps Script) tells them when. See plan §3.5 for the layout.
 
 Setting them up for a new project: `getting_started.md`, step 6.
 
@@ -8,7 +8,7 @@ Setting them up for a new project: `getting_started.md`, step 6.
 | Identity | Role | In `sheets.editors`? |
 |---|---|---|
 | Project account (a Google account for the project) | Owns the Cloud project and the service account. Ideally it also owns the spreadsheets and the notification script, so the emails come from it | yes |
-| Operator(s) | Editors of both spreadsheets; can edit protected ranges | yes |
+| Operator(s) | Editors of the spreadsheets; can edit protected ranges, including `TEMPLATE` | yes |
 | Service account (`…@<project>.iam.gserviceaccount.com`) | The controller | added automatically |
 | Reviewers | Editors of both spreadsheets; protection limits them to the sign-up cells and the flag rows/verdict cells | **no** |
 
@@ -16,7 +16,7 @@ The owner of a spreadsheet can always edit its protected ranges, as can the edit
 
 ## The project's flag template
 `TEMPLATE` in the template workbook holds the flags most tracks of the project are likely to need, such as known RFI in a given SPW. Each track's spreadsheet starts as a copy of it. Ticked rows are applied from each track's first run; unticked rows are suggestions a reviewer can tick.
-- **It is hidden and locked to the operators** (`sheets.editors`), so reviewers never see it. To edit it, unhide it (View → Hidden sheets), edit rows 7 onwards, then hide it again.
+- **Only the editors (`sheets.editors`) can change it.** Add rows from row 7 down, and tick the ones to apply. Reviewers can open it (it is in the flags folder) but not edit it.
 - **Changes apply only to tracks whose sheet is made afterwards.** Existing track sheets keep the rows they were copied with.
 - **Don't set a verdict (M1) or avoid-refant (O1) in `TEMPLATE`.** They are never copied, and the protection check raises an alarm if they hold anything. `init --sheets` clears them.
 - **SPW numbers only mean something within one correlator setup.** A single template suits a project with one setup; templates per setup or per array configuration can be added later.

@@ -165,7 +165,7 @@ class ReviewCfg:
 class SheetsCfg:                        # used from M4 on (plan §3.5)
     enabled: bool = False
     tracker_id: str | None = None       # spreadsheet ids (the part of the URL after /d/)
-    flagbook_id: str | None = None      # the template workbook: README + the project's flag TEMPLATE
+    flagbook_id: str | None = None      # the template workbook (README + TEMPLATE); unset: init --sheets creates it
     flags_folder_id: str | None = None  # Drive folder holding one flag spreadsheet per track
     credentials: str | None = None      # service-account JSON key, mode 600
     editors: list | None = None         # human editors of protected ranges; unset = sheets.DEFAULT_EDITORS
@@ -418,7 +418,7 @@ class ProjectConfig:
              "controller.max_sessions must be an integer >= 0")
         sh = self.sheets
         if sh.enabled:
-            for key in ("tracker_id", "flagbook_id", "flags_folder_id", "credentials"):
+            for key in ("tracker_id", "flags_folder_id", "credentials"):   # flagbook_id: init --sheets makes it
                 need(getattr(sh, key), f"sheets.{key} is required when sheets.enabled is true")
             need(not (sh.tracker_id and sh.tracker_id == sh.flagbook_id),
                  "sheets.tracker_id and sheets.flagbook_id must be different spreadsheets")
@@ -525,9 +525,14 @@ def main(argv=None):
         print(val if isinstance(val, str) else json.dumps(val))
     elif a.check:
         print(f"{cfg.project.name}: OK (root {cfg.root})")
+        from .code import is_remote
+        pc = cfg.pipeline.code
         for t in cfg.track_specs() or [{}]:
+            env = cfg.worker_env(t)
+            if pc.repo and is_remote(pc.repo) and "PIPELINE" in env:   # resolved only when a controller starts
+                env["PIPELINE"] = f"<snapshot of {pc.repo} {pc.version}, under {cfg.snapshots_dir}, made at controller start>"
             print(f"worker env for {t.get('eb', '<no tracks>')}:")
-            print(json.dumps(cfg.worker_env(t), indent=1, sort_keys=True))
+            print(json.dumps(env, indent=1, sort_keys=True))
     else:
         print(json.dumps(dc.asdict(cfg), indent=1, default=str))
 

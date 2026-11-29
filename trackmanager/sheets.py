@@ -360,10 +360,10 @@ def flag_template_requests(spec: dict, sheet_id: int, editors: list[str]) -> lis
     fb, tb = spec["flagbook"], spec["flagbook"]["table"]
     cols = tb["columns"]
     reqs = [{"updateSheetProperties": {"properties": {
-        "sheetId": sheet_id, "title": fb["template_tab"], "hidden": True,
+        "sheetId": sheet_id, "title": fb["template_tab"],
         "gridProperties": {"frozenRowCount": tb["header_row"], "columnCount": 26,
                            "rowCount": max(tb["last_row"], int(re.search(r"(\d+)$", tb["hidden_range"]).group(1))) + 10}},
-        "fields": "title,hidden,gridProperties(frozenRowCount,rowCount,columnCount)"}}]
+        "fields": "title,gridProperties(frozenRowCount,rowCount,columnCount)"}}]
     cells = {}
     for h in fb["header_cells"]:
         if "label" in h:

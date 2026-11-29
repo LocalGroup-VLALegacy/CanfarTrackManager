@@ -85,8 +85,9 @@ def test_tracker_row_never_overwrites_reviewer_cells(spec):
 def test_flag_template_requests(spec):
     reqs = sheets.flag_template_requests(spec, 5, EDITORS)
     prot = [r["addProtectedRange"]["protectedRange"] for r in reqs if "addProtectedRange" in r][0]
-    assert prot["unprotectedRanges"] == []                      # TEMPLATE itself is fully locked ...
-    assert reqs[0]["updateSheetProperties"]["properties"]["hidden"] is True   # ... and hidden
+    assert prot["unprotectedRanges"] == []                      # TEMPLATE itself is locked to the editors ...
+    assert prot["editors"]["users"] == list(EDITORS)
+    assert "hidden" not in reqs[0]["updateSheetProperties"]["properties"]   # ... and visible, so they can add flags
     copy = sheets.flag_tab_protection_requests(spec, 77, "D_x", [5, 6], EDITORS)   # ... each copy gets the ranges
     assert copy[:2] == [{"deleteProtectedRange": {"protectedRangeId": 5}}, {"deleteProtectedRange": {"protectedRangeId": 6}}]
     prot = copy[2]["addProtectedRange"]["protectedRange"]

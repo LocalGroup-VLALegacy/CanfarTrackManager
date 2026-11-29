@@ -464,3 +464,11 @@ def test_a_tracker_without_a_status_tab_still_gets_its_rows(tmp_path, monkeypatc
     b.publish(states)
     assert t.get_value("Track Summary", "C2") == "a"            # rows still written
     assert b.status()["drift"] == ["tracker: tab 'Status' is missing"]   # the alarm says to run init --sheets
+
+
+def test_controller_refuses_sheets_without_a_template_workbook(tmp_path):
+    import subprocess, sys
+    path, root = make_project(tmp_path, [], review=True, sheets={**SHEETS, "flagbook_id": None})
+    p = subprocess.run([sys.executable, "-m", "trackmanager.controller", "--project", str(path), "--backend", "fake",
+                        "--max-cycles", "1"], cwd=SKEL, capture_output=True, text=True)
+    assert p.returncode != 0 and "sheets.flagbook_id is not set" in p.stderr

@@ -627,6 +627,9 @@ def main(argv=None):
         cfg = projconfig.load(a.project, root=a.root, check_paths=a.backend != "fake")
     except projconfig.ConfigError as e:
         sys.exit(str(e))
+    if cfg.sheets.enabled and not cfg.sheets.flagbook_id:
+        sys.exit("sheets.flagbook_id is not set: run python -m trackmanager.init --project <project.yaml> "
+                 "--sheets, which creates the template workbook, and set its id in project.yaml")
     root = cfg.root
     root.mkdir(parents=True, exist_ok=True)
     sid = os.environ.get("skaha_sessionid", "nosession")

@@ -57,7 +57,7 @@ def expected_tabs(spec, which: str, editors: list[str]) -> dict:
     return {"README": (SHEET_IDS[which]["README"], lambda sid: _readme_requests(sid, readme, editors), []),
             fb["template_tab"]: (SHEET_IDS[which]["TEMPLATE"],
                                  lambda sid: sheets.flag_template_requests(spec, sid, editors),
-                                 []),                               # hidden and fully locked
+                                 []),                               # visible; editable by the editors only
             "_meta": (SHEET_IDS[which]["_meta"], meta_tab, [])}
 
 
@@ -156,9 +156,9 @@ def header_drift(spec, client, titles: list[str]) -> list[str]:
 
 
 def _repair_template(spec, client, meta, editors):
-    """An existing TEMPLATE from before it was hidden and locked to operators, or one with a verdict,
-    avoid-refant, Added in iter or Check typed into it: the requests that hide it, lock it and
-    clear those cells. Its flag rows (the project's defaults) are kept."""
+    """An existing TEMPLATE that is hidden (the M4 layout), not locked to the editors, or has a
+    verdict, avoid-refant, Added in iter or Check typed into it: the requests that show it, lock it
+    to the editors and clear those cells. Its flag rows (the project's defaults) are kept."""
     title = spec["flagbook"]["template_tab"]
     sh = next(s for s in meta["sheets"] if s["properties"]["title"] == title)
     sid = sh["properties"]["sheetId"]
@@ -170,9 +170,9 @@ def _repair_template(spec, client, meta, editors):
                  for p in sh.get("protectedRanges", [])]
         reqs.append(sheets._protect(sid, title, [], editors))
         done.append("protection: fully locked")
-    if not sh["properties"].get("hidden"):
-        reqs.append({"updateSheetProperties": {"properties": {"sheetId": sid, "hidden": True}, "fields": "hidden"}})
-        done.append("hidden")
+    if sh["properties"].get("hidden"):    # editors add the project's default flags here
+        reqs.append({"updateSheetProperties": {"properties": {"sheetId": sid, "hidden": False}, "fields": "hidden"}})
+        done.append("shown")
     last = spec["flagbook"]["table"]["last_row"]
     typed = sheets.template_input(spec, client.values_get([f"'{title}'!A1:T{last}"])[0])
     if typed:
