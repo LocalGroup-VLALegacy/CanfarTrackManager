@@ -82,7 +82,15 @@ def grants(cfg: projconfig.ProjectConfig) -> list[Grant]:
     for g in filter(None, (ops, view)):
         for s in _secret_dirs(cfg):
             out.append(Grant(s, g, "", recursive=True, why="secrets: owner only"))
-    return out
+    seen, unique = set(), []   # the root and the data folders share parents (the project space)
+    for g in out:
+        if (g.path, g.group, g.perms) not in seen:
+            seen.add((g.path, g.group, g.perms))
+            unique.append(g)
+    return unique
+
+
+TRAVERSE = "--x"   # a minimum: x is added to the group's entry, and nothing it already has is removed
 
 
 def _space(root: Path) -> Path | None:
@@ -169,7 +177,7 @@ def check(cfg) -> list[str]:
             drift.append(f"{rel}: g:{g.group} has {have or 'nothing'}, needs {want}")
         if g.default and g.path.is_dir() and not _covers(a["default"].get(g.group, ""), want):
             drift.append(f"{rel}: g:{g.group} default entry {a['default'].get(g.group) or 'missing'}, needs {want}")
-        if want in ("r--", "r-x", "--x") and "w" in have:
+        if want in ("r--", "r-x") and "w" in have:   # traverse grants are a minimum, not a limit
             drift.append(f"{rel}: g:{g.group} can write ({have}), should be read-only")
     return drift
 
@@ -193,6 +201,11 @@ def apply(cfg, run=subprocess.run) -> list[str]:
     for g in grants(cfg):
         if not g.path.exists():
             continue
+        if g.perms == TRAVERSE:   # e.g. the project space, where the operators' group may already have rwx
+            have = acl(g.path)["access"].get(g.group, "")
+            if _covers(have, TRAVERSE):
+                continue
+            g = Grant(g.path, g.group, (have or "---")[:2] + "x", why=g.why)
         for cmd in commands(g):
             r = run(cmd, capture_output=True, text=True)
             if r.returncode:

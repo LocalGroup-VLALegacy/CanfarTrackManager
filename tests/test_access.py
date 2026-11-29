@@ -111,3 +111,27 @@ def test_controller_reports_drift_without_changing_acls(tmp_path):
     assert access.apply(cfg) == []
     c.check_access()
     assert c.access_status["drift"] == []
+
+
+def test_traverse_grants_are_deduplicated_and_never_reduce_access(tmp_path, monkeypatch):
+    """M7, VVINGS: root, products_dir and science_dir share the project space as a traverse parent.
+    It is planned once, and apply keeps the operators' existing rwx there (it only adds x)."""
+    ops, view = two_groups()
+    space = tmp_path / "space"
+    monkeypatch.setattr(access, "_space", lambda root: space)
+    path, _ = make_project(tmp_path, [], project={"name": "t", "root": str(space / "proc" / "run"), "group": ops},
+                           dashboard={"viewers_group": view},
+                           qa={"products_dir": str(space / "cal" / "products")},
+                           retention={"science_dir": str(space / "cal" / "science")})
+    cfg = projconfig.load(path, check_paths=False)
+    for d in (cfg.root, cfg.products_dir, cfg.science_dir):
+        d.mkdir(parents=True, exist_ok=True)
+    gs = access.grants(cfg)
+    keys = [(g.path, g.group, g.perms) for g in gs]
+    assert len(keys) == len(set(keys))
+    assert sum(1 for g in gs if g.path == space and g.group == ops) == 1
+    os.system(f"setfacl -m g:{ops}:rwx '{space}'")          # the space belongs to the operators' group
+    assert access.apply(cfg) == []
+    assert access.acl(space)["access"][ops] == "rwx"         # not reduced to --x
+    assert access.acl(space)["access"][view] == "--x"
+    assert access.check(cfg) == []
