@@ -30,6 +30,11 @@ is what gives other members access.
 | Viewers | `dashboard.viewers_group` (e.g. `VVINGS-view`) | read on `state/`, `jobs/`, `controller/`, `tracks/`, `archive/`, `reports/`, `config/`, `events.jsonl`, `status.html`, `project.yaml` and the QA and science folders; **nothing** under `inbox/` (decisions and NRAO links) or the secrets folder |
 
 Reviewers in `qa.group` are a third group, with read on the QA pages only (`docs/qa_access.md`).
+
+QA links (the `qa` column, the track detail, the flag sheets) open through CANFAR's files service,
+which needs you logged in at https://www.canfar.net in the same browser. Without that login the page
+answers `PermissionDenied: vos://cadc.nrc.ca~arc/projects/<space>`, even for the space's owner. Log
+in and reload.
 The viewers group must be a different group, since viewers can read `tracks/`.
 
 ### Set it up (the controller's account, once per run root)
@@ -191,7 +196,7 @@ honours a `setfacl` **write** grant; so far only read grants are verified.
 
 - **Tracks**: Every track, in queue order. Click a column header to sort; type in the box under a header to filter (e.g. part of an EB name under 'eb'). Click a row, or pick it in 'Track' below, to see its history and act on it.
 - **Track select**: The track shown below: its iterations, attempts, verdicts, QA links, flag changes and events.
-- **Track detail**: The selected track: stage and detail; per iteration, each attempt's session and outcome, the review verdict, a link to that iteration's QA pages, and what changed in the flags (manual_flagging.txt) and refant list (refant_ignore.txt) since the previous iteration.
+- **Track detail**: The selected track: stage and detail; per iteration, each attempt's session and outcome, the review verdict, a link to that iteration's QA pages, and what changed in the flags (manual_flagging.txt) and refant list (refant_ignore.txt) since the previous iteration. QA links open only while you are logged in at canfar.net in the same browser (else PermissionDenied).
 - **Events**: Every change of stage and every action on this track, newest first, with who or what made it (the controller session, an operator account, or a reviewer from the flag sheet).
 - **Actions**: Send a decision about this track to the controller. The list holds only what the controller will apply in the track's current state. The decision is written to inbox/decisions/ and applied on the controller's next cycle; see the Inbox tab for the result. Hidden for read-only accounts.
 - **Action select**: What to do with this track. The text under the box explains the selected action.
@@ -278,7 +283,7 @@ honours a `setfacl` **write** grant; so far only read grants are verified.
 - `failure_class`: How the last failed run ended: failed (error exit), oom (out of memory), deadline, cancelled, or lost (the session vanished and left no result).
 - `updated`: When the controller last changed this track (UTC).
 - `detail`: The controller's latest note on the track.
-- `qa`: Link to the latest iteration's QA pages.
+- `qa`: Link to the latest iteration's QA pages. Log in at canfar.net in the same browser first: without it the page answers PermissionDenied.
 - `who`: Who has to act: an operator (dashboard) or a reviewer (flag sheet).
 - `item`: What is needed (see 'Needs you' items in the reference).
 - `total`: All tracks in this row.
