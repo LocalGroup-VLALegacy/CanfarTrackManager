@@ -28,6 +28,9 @@
 #   CASA_HOME   CASA install (bin/casa runs the pipeline, bin/python3 runs QAPlotter). Required.
 #   CASA        optional override of the CASA binary (default $CASA_HOME/bin/casa)
 #   PIPELINE    ReductionPipeline checkout
+#   PIPELINE_SCRIPT  script in that checkout (default lband_pipeline/lband_reduction_pipeline.py)
+#   SPLIT_TYPES splits to verify, space separated (default "speclines continuum"; "continuum" for continuum-only)
+#   QA_LINES_ONLY  0: QAPlotter without show_target_linesonly (continuum-only); default 1
 #   CASA_WRAPPER  casa_with_limits.sh               SDM_MODE  link (default) | copy
 #   QA_DEPS     QAPlotter install for CASA's python (qa/install_qadeps.sh); QA_SCRIPT <repo>/qa/run_qa.sh
 #   VLA_PIPELINE_CONFIG_DIR  optional per-project pipeline cfgs (default: the repo's config_files/)
@@ -143,7 +146,7 @@ for pass in 1 2; do
     rc=0
     say "=== CASA pass $pass"
     timed "casa_pass$pass" env CASA="$CASA" bash "$CASA_WRAPPER" "$WORK" --pipeline \
-        -c "$PIPELINE/lband_pipeline/lband_reduction_pipeline.py" "$SDM" || rc=$?
+        -c "$PIPELINE/${PIPELINE_SCRIPT:-lband_pipeline/lband_reduction_pipeline.py}" "$SDM" || rc=$?
     say "=== pass $pass exit code $rc"
 done
 sample_once
@@ -153,7 +156,8 @@ missing=()
 has_exports || missing+=("products/ export markers")
 compgen -G "pipeline*.context" >/dev/null || missing+=("pipeline*.context")
 [[ -f products/weblog.tgz ]] || missing+=("products/weblog.tgz")
-SPLITS=("$SDM.speclines.ms.split" "$SDM.speclines.ms.split_calibrators" "$SDM.continuum.ms.split" "$SDM.continuum.ms.split_calibrators")
+SPLITS=()
+for t in ${SPLIT_TYPES:-speclines continuum}; do SPLITS+=("$SDM.$t.ms.split" "$SDM.$t.ms.split_calibrators"); done
 outs=()
 for s in "${SPLITS[@]}"; do
     if [[ -d $s && -n $(ls -A "$s" 2>/dev/null) ]]; then outs+=("splits/$s"); else missing+=("$s"); fi

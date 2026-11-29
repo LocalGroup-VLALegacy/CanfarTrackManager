@@ -24,6 +24,9 @@ import yaml
 from . import states
 
 REPO = Path(__file__).resolve().parent.parent
+DEFAULT_PIPELINE_SCRIPT = "lband_pipeline/lband_reduction_pipeline.py"
+DEFAULT_SPLIT_TYPES = ("speclines", "continuum")
+SPLIT_TYPES = ("speclines", "continuum")      # what ReductionPipeline's split_ms_final can write
 EB_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
@@ -119,8 +122,10 @@ class ResourcesCfg:
 @dc.dataclass
 class PipelineCfg:
     image: str = ""
-    script: str = "lband_pipeline/lband_reduction_pipeline.py"
+    script: str = DEFAULT_PIPELINE_SCRIPT   # path in the ReductionPipeline checkout (exported as PIPELINE_SCRIPT)
     casa_passes: int = 2
+    split_types: list = dc.field(default_factory=lambda: list(DEFAULT_SPLIT_TYPES))   # splits the calibrate worker must find
+    qa_lines_only: bool = True          # QAPlotter show_target_linesonly; False for continuum-only projects
     repo: str | None = str(REPO.parent / "ReductionPipeline")   # ReductionPipeline checkout (when code.repo is unset)
     code: CodeCfg = dc.field(default_factory=CodeCfg)   # ReductionPipeline version; overrides `repo`
     source_configs: str | None = None   # master_config.cfg + calibrator/target cfgs -> VLA_PIPELINE_CONFIG_DIR
@@ -321,6 +326,13 @@ class ProjectConfig:
                        QA_SCRIPT=str(REPO / "qa" / "run_qa.sh"), SDM_MODE=p.sdm_mode)
             if self.pipeline_dir or p.repo:
                 env["PIPELINE"] = str(self.pipeline_dir or self.resolve(p.repo))
+        # Only differences from the L-band defaults are exported, so those projects keep their env.
+        if p.script != DEFAULT_PIPELINE_SCRIPT:
+            env["PIPELINE_SCRIPT"] = p.script
+        if tuple(p.split_types) != DEFAULT_SPLIT_TYPES:
+            env["SPLIT_TYPES"] = " ".join(p.split_types)
+        if not p.qa_lines_only:
+            env["QA_LINES_ONLY"] = "0"
         if p.qa_deps:
             env["QA_DEPS"] = str(self.resolve(p.qa_deps))
         if p.source_configs:
@@ -389,6 +401,9 @@ class ProjectConfig:
              "inputs.eb_list must be 'archive' or 'file:<csv>'")
         need(self.pipeline.workdir in ("arc", "scratch", "auto"), "pipeline.workdir must be arc, scratch or auto")
         need(self.pipeline.sdm_mode in ("link", "copy"), "pipeline.sdm_mode must be link or copy")
+        st = self.pipeline.split_types
+        need(isinstance(st, list) and st and all(t in SPLIT_TYPES for t in st) and len(set(st)) == len(st),
+             f"pipeline.split_types must be a non-empty list from {list(SPLIT_TYPES)}")
         need(self.pipeline.disk_factor > 0, "pipeline.disk_factor must be positive")
         need(isinstance(self.pipeline.image, str), "pipeline.image must be a string")
         res = self.pipeline.resources

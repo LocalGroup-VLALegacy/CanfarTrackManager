@@ -26,10 +26,10 @@ fi
 chmod -R g+rX weblog
 
 echo "run_qa: QAPlotter $(cat "$QA_DEPS/QAPLOTTER_SHA" 2>/dev/null) with $PY in $PROD"
-PYTHONPATH=$QA_DEPS MPLBACKEND=Agg QA_LINK=$LINK "$PY" -c '
+PYTHONPATH=$QA_DEPS MPLBACKEND=Agg QA_LINK=$LINK QA_LINES_ONLY=${QA_LINES_ONLY:-1} "$PY" -c '
 import os, qaplotter
 link = os.environ.get("QA_LINK") or None
-qaplotter.make_all_plots(flagging_sheet_link=link, show_target_linesonly=True)
+qaplotter.make_all_plots(flagging_sheet_link=link, show_target_linesonly=os.environ["QA_LINES_ONLY"] != "0")
 '
 rc=$?
 [[ $rc == 0 ]] || { echo "run_qa: QAPlotter exit code $rc" >&2; exit 4; }

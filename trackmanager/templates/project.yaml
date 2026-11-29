@@ -39,6 +39,8 @@ pipeline:
   image: images.canfar.net/<harbor>/vla-calib:<tag>      # recorded in the job log
   script: lband_pipeline/lband_reduction_pipeline.py
   casa_passes: 2
+  # split_types: [speclines, continuum]     # splits the worker must find; [continuum] for continuum-only projects
+  # qa_lines_only: true                     # QAPlotter show_target_linesonly; false for continuum-only projects
   code:                                     # ReductionPipeline version (resolved when the controller starts)
     repo: https://github.com/LocalGroup-VLALegacy/ReductionPipeline.git    # or a local checkout
     version: latest

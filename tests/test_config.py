@@ -205,3 +205,23 @@ def test_stage_worker_defaults(tmp_path):
     assert cfg.stage_image() == "x/y:1"
     with pytest.raises(C.ConfigError, match="size_tolerance"):
         C.load(write(tmp_path, minimal(pipeline={"stage_worker": {"size_tolerance": 1.5}})), check_paths=False)
+
+
+def test_continuum_project_exports_script_splits_and_qa_flag(tmp_path):
+    data = yaml.safe_load((REPO / "examples" / "project_ic10.yaml").read_text())
+    data["pipeline"].update(script="lband_pipeline/continuum_reduction_pipeline.py",
+                            split_types=["continuum"], qa_lines_only=False)
+    cfg = C.load(write(tmp_path, data), check_paths=False)
+    env = cfg.worker_env(cfg.track_specs()[0])
+    assert env["PIPELINE_SCRIPT"] == "lband_pipeline/continuum_reduction_pipeline.py"
+    assert env["SPLIT_TYPES"] == "continuum"
+    assert env["QA_LINES_ONLY"] == "0"
+    # everything else is still the L-band env
+    assert {k: v for k, v in env.items() if k not in ("PIPELINE_SCRIPT", "SPLIT_TYPES", "QA_LINES_ONLY")} == LEGACY_IC10_ENV
+
+
+def test_split_types_are_validated(tmp_path):
+    data = yaml.safe_load((REPO / "examples" / "project_ic10.yaml").read_text())
+    data["pipeline"]["split_types"] = ["continuum", "bogus"]
+    with pytest.raises(C.ConfigError, match="split_types"):
+        C.load(write(tmp_path, data), check_paths=False)
