@@ -8,7 +8,7 @@ of its SDM, S, by what phase it is in (plan §3.2 quota model, IC10 ratios):
     CALIBRATING, queued              S               raw staged, workdir not yet made
     CALIBRATING, running/publishing  disk_factor x S raw + workdir (+ earlier iterations' products)
     AWAITING_REVIEW, PROMOTING       (1 + SPLIT + PRODUCTS x iteration) x S   raw + splits + products
-    DONE                             (SPLIT + PRODUCTS x iteration) x S       splits + products
+    DONE                             (KEPT + PRODUCTS x iteration) x S        target splits + products
     AWAITING_DECISION                the phase it failed in (a failed run keeps its workdir)
     anything else                    0
 
@@ -26,8 +26,14 @@ from __future__ import annotations
 
 from . import states as S
 
-SPLIT_FACTOR = 0.83        # kept science splits, as a multiple of the SDM size
+SPLIT_FACTOR = 0.83        # all four splits (targets + calibrators), as a multiple of the SDM size
+TARGET_SPLIT_FACTOR = 0.2  # the target splits kept after DONE (first estimate: 0.18 on one C-config EB)
 PRODUCTS_FACTOR = 0.056    # QA products per iteration
+
+
+def kept_factor(keep_calibrator_splits: bool) -> float:
+    """Splits a DONE track keeps (retention.keep_calibrator_splits)."""
+    return SPLIT_FACTOR if keep_calibrator_splits else TARGET_SPLIT_FACTOR
 
 
 def size_gb(st: dict, spec: dict | None = None) -> float | None:
@@ -44,15 +50,17 @@ def _phase(st: dict) -> tuple[str, str | None]:
     return st["stage"], st.get("activity")
 
 
-def held_gb(st: dict, size: float | None, factor: float, started: bool = False) -> float:
-    """GB the track holds now; with started=True, what it will hold once its queued activity runs."""
+def held_gb(st: dict, size: float | None, factor: float, started: bool = False,
+            kept_split: float = TARGET_SPLIT_FACTOR) -> float:
+    """GB the track holds now; with started=True, what it will hold once its queued activity runs.
+    `kept_split`: the splits a DONE track keeps (kept_factor)."""
     if not size:
         return 0.0
     stage, activity = _phase(st)
     n = st.get("iteration", 1) or 1
     earlier = PRODUCTS_FACTOR * max(n - 1, 0)
     # a reopened track (reopen.py) keeps each earlier promotion's splits aside (<EB>.superseded-*)
-    kept = size * SPLIT_FACTOR * len(st.get("reopened") or [])
+    kept = size * kept_split * len(st.get("reopened") or [])
     if stage == S.STAGING:
         return (size if (activity == S.RUNNING or started) else 0.0) + size * earlier + kept
     if stage == S.CALIBRATING:
@@ -63,7 +71,7 @@ def held_gb(st: dict, size: float | None, factor: float, started: bool = False) 
         return size * (1 + SPLIT_FACTOR + PRODUCTS_FACTOR * n) + kept
     if stage == S.DONE:
         n = st.get("completed_iteration") or n
-        return size * (SPLIT_FACTOR + PRODUCTS_FACTOR * n) + kept
+        return size * (kept_split + PRODUCTS_FACTOR * n) + kept
     return 0.0
 
 
@@ -74,12 +82,13 @@ class Gate:
         self.quota = limits.quota_tb * 1e3 if limits.quota_tb else None
         self.min_free = (limits.min_free_tb or 0) * 1e3
         self.factor = limits.disk_factor
+        self.kept = kept_factor(getattr(limits, "keep_calibrator_splits", False))
         self.spec_of = spec_of
         self.used = 0.0
         self.unsized = 0
         for st in states:
             size = size_gb(st, spec_of(st))
-            self.used += held_gb(st, size, self.factor)
+            self.used += held_gb(st, size, self.factor, kept_split=self.kept)
             self.unsized += size is None and st["stage"] in (S.STAGING, S.CALIBRATING)
 
     def free(self) -> float | None:
@@ -89,7 +98,7 @@ class Gate:
         if self.quota is None:
             return None
         size = size_gb(st, self.spec_of(st))
-        need = held_gb(st, size, self.factor, started=True) - held_gb(st, size, self.factor)
+        need = held_gb(st, size, self.factor, True, self.kept) - held_gb(st, size, self.factor, kept_split=self.kept)
         free = self.free()
         if need > free:
             return (f"disk: needs {need / 1e3:.2f} TB, {max(free, 0) / 1e3:.2f} TB free "

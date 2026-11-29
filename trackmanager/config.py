@@ -194,6 +194,7 @@ class RetentionCfg:
     trim_work: bool = True
     drop_prev_iter_work: bool = True
     keep_raw_after_done: bool = False
+    keep_calibrator_splits: bool = False   # false: only the target splits move to science_dir at DONE
     science_dir: str = "science"
 
 
@@ -225,6 +226,7 @@ class Limits:
     min_free_tb: float | None
     quota_tb: float | None = None
     disk_factor: float = 8.0
+    keep_calibrator_splits: bool = False
 
 
 DEFAULT_STAGE_WORKERS = 4               # used when controller.max_workers has no `stage` entry
@@ -331,7 +333,8 @@ class ProjectConfig:
     def limits(self) -> Limits:
         c = self.controller
         return Limits({"stage": DEFAULT_STAGE_WORKERS, **c.max_workers}, c.max_sessions, c.min_free_tb,
-                      c.quota_tb, self.pipeline.disk_factor)
+                      c.quota_tb, self.pipeline.disk_factor,
+                      keep_calibrator_splits=self.retention.keep_calibrator_splits)
 
     def reload_limits(self) -> Limits:
         """Re-read the limits from the file this config came from; keep the current ones if the

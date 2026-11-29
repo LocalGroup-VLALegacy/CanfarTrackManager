@@ -143,6 +143,10 @@ def main():
             (work / f"{eb}.ms.split" / "table.dat").write_text(f"split of {eb}, iteration {iteration}\n")
             (idir / "splits").mkdir(exist_ok=True)
             os.replace(work / f"{eb}.ms.split", idir / "splits" / f"{eb}.ms.split")
+            if os.environ.get("CAL_SPLIT") == "1":  # tests: also a calibrator split, as the pipeline makes
+                cal = idir / "splits" / f"{eb}.ms.split_calibrators"
+                cal.mkdir(exist_ok=True)
+                (cal / "table.dat").write_text(f"calibrator split of {eb}\n")
             qa = Path(os.environ.get("QA_DIR") or idir / "products")  # set by the controller
             qa.mkdir(parents=True, exist_ok=True)
             (qa / "index.html").write_text(f"QA for {eb}, iteration {iteration}\n")

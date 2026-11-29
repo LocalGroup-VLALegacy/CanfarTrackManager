@@ -25,7 +25,7 @@ def lim(quota=None, free=0, factor=F):
     (st("a", S.CALIBRATING, S.RUNNING, iteration=3), 800 + 100 * 2 * disk.PRODUCTS_FACTOR),
     (st("a", S.AWAITING_REVIEW), 100 * (1 + disk.SPLIT_FACTOR + disk.PRODUCTS_FACTOR)),
     (st("a", S.PROMOTING, iteration=2), 100 * (1 + disk.SPLIT_FACTOR + 2 * disk.PRODUCTS_FACTOR)),
-    (st("a", S.DONE, completed_iteration=2), 100 * (disk.SPLIT_FACTOR + 2 * disk.PRODUCTS_FACTOR)),
+    (st("a", S.DONE, completed_iteration=2), 100 * (disk.TARGET_SPLIT_FACTOR + 2 * disk.PRODUCTS_FACTOR)),
     (st("a", S.AWAITING_DECISION, reason="failed", failed_from=S.CALIBRATING, failed_activity=S.RUNNING), 800),
     (st("a", S.AWAITING_DECISION, reason="failed", failed_from=S.STAGING, failed_activity=S.QUEUED), 0),
     (st("a", S.AWAITING_DECISION, reason="skip_candidate"), 0),
@@ -99,6 +99,13 @@ def test_a_reopened_track_still_holds_its_superseded_splits_and_earlier_products
     fresh = disk.held_gb({**base, "iteration": 1}, 100.0, 8.0)
     again = disk.held_gb({**base, "reopened": [{"from_iteration": 2}]}, 100.0, 8.0)
     assert fresh == 0.0
-    assert again == pytest.approx(100 * (disk.SPLIT_FACTOR + 2 * disk.PRODUCTS_FACTOR))
+    assert again == pytest.approx(100 * (disk.TARGET_SPLIT_FACTOR + 2 * disk.PRODUCTS_FACTOR))
     done = disk.held_gb({**base, "stage": "DONE", "completed_iteration": 3, "reopened": [{}]}, 100.0, 8.0)
-    assert done == pytest.approx(100 * (2 * disk.SPLIT_FACTOR + 3 * disk.PRODUCTS_FACTOR))
+    assert done == pytest.approx(100 * (2 * disk.TARGET_SPLIT_FACTOR + 3 * disk.PRODUCTS_FACTOR))
+
+
+def test_keeping_calibrator_splits_keeps_all_four_in_the_model():
+    done = st("a", S.DONE, completed_iteration=1)
+    assert disk.held_gb(done, 100, F, kept_split=disk.kept_factor(True)) == pytest.approx(
+        100 * (disk.SPLIT_FACTOR + disk.PRODUCTS_FACTOR))
+

@@ -109,6 +109,7 @@ retention:
   trim_work: true
   drop_prev_iter_work: true
   keep_raw_after_done: false
+  keep_calibrator_splits: false             # false: only the target splits are kept at DONE
   science_dir: calibrated/science
 
 # Tracks seeded from this file until archive sync (M2) discovers them.

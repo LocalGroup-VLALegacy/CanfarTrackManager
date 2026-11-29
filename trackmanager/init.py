@@ -23,7 +23,7 @@ from collections import Counter, defaultdict
 
 from . import archive, cfgs, preflight
 from . import config as projconfig
-from .disk import PRODUCTS_FACTOR, SPLIT_FACTOR   # the quota model the disk gate uses (plan §3.2)
+from .disk import PRODUCTS_FACTOR, kept_factor   # the quota model the disk gate uses (plan §3.2)
 from .store import Root, age_s, iso, now, read_json, write_json
 
 ITERATIONS = 3             # assumed iterations per track for the products estimate
@@ -63,7 +63,7 @@ def build(cfg, kept: dict, excluded: dict, results: dict, tables) -> dict:
         "quota": {"total_sdm_tb": round(total / 1e3, 3), "disk_factor": cfg.pipeline.disk_factor,
                   "calibrate_workers": workers,
                   "peak_active_tb": round(sum(sizes[:workers]) * cfg.pipeline.disk_factor / 1e3, 3),
-                  "finished_splits_tb": round(total * SPLIT_FACTOR / 1e3, 3),
+                  "finished_splits_tb": round(total * kept_factor(cfg.retention.keep_calibrator_splits) / 1e3, 3),
                   "products_tb": round(total * PRODUCTS_FACTOR * ITERATIONS / 1e3, 3)},
         "clean": not verdicts.get("preflight_failed"),
     }
