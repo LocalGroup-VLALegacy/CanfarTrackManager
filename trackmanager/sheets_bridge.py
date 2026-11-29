@@ -87,6 +87,7 @@ class Bridge:
         self.tb = self.fb["table"]
         self.sa = None
         self.started = False
+        self.status_tab = None   # the tracker's Status tab name, once _start found it
         self.cycles = 0
         self.read = None                 # this cycle's ingest read ({"signup": grid, "tabs": {eb: grid}})
         self.clear_m1: dict = {}         # eb -> M1 value to clear (if still there)
@@ -164,6 +165,10 @@ class Bridge:
         tm = self.tracker.meta("sheets(properties(sheetId,title))")
         have = {s["properties"]["title"] for s in tm["sheets"]}
         missing = [t["name"] for t in self.spec["tracker"]["tabs"] if t["name"] not in have]
+        name = (self.spec["tracker"].get("status_tab") or {}).get("name")
+        self.status_tab = name if name in have else None   # a tracker built before M7 has none
+        if name and not self.status_tab:
+            log(f"tracker has no {name} tab: controller status is not shown there until init --sheets adds it")
         fm = self.flagbook.meta("sheets(properties(sheetId,title,hidden))")
         ftitles = {s["properties"]["title"]: s["properties"] for s in fm["sheets"]}
         for t in (self.fb["template_tab"], "README"):
@@ -583,6 +588,9 @@ class Bridge:
                 key = f"{tab['title']}|T{r}"
                 if msg or self.mirror.get(f"{tab['spreadsheet_id']}|{key}") or (grid is not None and _cell(grid, r, "T")):
                     w[key] = msg
+        if self.status_tab:
+            for a1, v in sheets.status_cells(self.spec, *self._status_info(states)).items():
+                want["T"][f"{self.status_tab}|{a1}"] = self._text(v)
         for which, cells in want.items():
             changed = {k: v for k, v in cells.items()
                        if f"{which}|{k}" not in self.mirror or self.mirror[f"{which}|{k}"] != v}
@@ -643,6 +651,31 @@ class Bridge:
         self.health["protection_checked"] = iso()
 
     # ---- status -----------------------------------------------------------------------------------
+    def _status_info(self, states) -> tuple[dict, list[dict]]:
+        """The Status tab's values and alarms: the dashboard model's view of the run root (heartbeat,
+        lease, the summary of the previous cycle) plus this cycle's stage counts."""
+        from collections import Counter
+        from .dashboard.model import RunView
+        from .sheet_context import _stamp
+        from .store import parse_iso
+        v = RunView(self.r, review_cfg={"escalate_after_iterations": self.cfg.review.escalate_after_iterations})
+        hb, d = v.heartbeat, v.summary.get("disk") or {}
+        code = hb.get("code") or self.ctl.code
+        cnt = Counter(st["stage"] for st in states.values())
+        info = {"heartbeat": _stamp(parse_iso(hb["ts"])) if hb.get("ts") else "",
+                "poll_s": self.cfg.controller.poll_s, "holder": hb.get("holder") or self.ctl.me,
+                "owner": hb.get("owner") or self.ctl.owner,
+                "code": "; ".join(f"{k} {c.get('describe') or (c.get('sha') or '?')[:12]}{' (dirty)' if c.get('dirty') else ''}"
+                                  for k, c in code.items()),
+                "cert": hb.get("cert_not_after") or hb.get("cert_error") or "",
+                "disk": (f"{d['modelled_used_tb']} of {d['quota_tb']} TB reserved by the model, {d['free_tb']} TB free"
+                         if d.get("quota_tb") is not None else "disk gate off") if d else "",
+                "space": (f"{d['space']}: {d['space_used_tb']} of {d['space_quota_tb']} TB used ({d['space_used_frac']:.0%})"
+                          if d.get("space") else ""),
+                "stages": ", ".join(f"{s} {cnt[s]}" for s in S.STAGES if cnt.get(s))}
+        alarms = [{"level": a["level"], "message": a["message"]} for a in v.alarms() if a["level"] != "info"]
+        return info, alarms
+
     def needs_you(self, states) -> list[dict]:
         out = []
         rv = self.cfg.review

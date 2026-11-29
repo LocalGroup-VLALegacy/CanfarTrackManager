@@ -260,6 +260,13 @@ def codes(cfg) -> list:
     return list(cfg.project.vla_project_codes or [])
 
 
+def scope(cfg) -> dict:
+    """What a sync selects: the project codes and the filters. A change makes the sync due at once."""
+    a = cfg.archive
+    return {"codes": codes(cfg), "eb_list": cfg.inputs.eb_list, "bands_ghz": a.bands_ghz,
+            "include_ebs": a.include_ebs, "exclude_ebs": a.exclude_ebs, "min_duration_min": a.min_duration_min}
+
+
 def enabled(cfg) -> bool:
     return bool(codes(cfg)) and (cfg.inputs.eb_list == "archive" or cfg.inputs.eb_list.startswith("file:"))
 
@@ -318,14 +325,17 @@ def sync(root, cfg, tap: TapClient | None = None, when=None) -> SyncResult:
                {"kept": sorted(set(kept) | (set(index["kept"]) & set(gone))), "missing": sorted(gone),
                 "excluded": excluded, "updated": iso(when)})
     write_json(state_file, {"last_ok": iso(when), "last_attempt": iso(when), "error": None,
-                            "consecutive_failures": 0, "rows": len(rows), "ebs": len(kept)})
+                            "consecutive_failures": 0, "rows": len(rows), "ebs": len(kept), "scope": scope(cfg)})
     return res
 
 
 def due(root, cfg, when=None) -> bool:
-    """True on the first cycle, then every archive.poll_h after the last good sync (sooner after a failure)."""
+    """True on the first cycle, when the codes or filters changed since the last good sync (scope),
+    then every archive.poll_h after the last good sync (sooner after a failure)."""
     st = read_json(root.archive_dir / "sync.json")
     if not st:
+        return True
+    if st.get("last_ok") and st.get("scope", scope(cfg)) != scope(cfg):   # older sync.json: no scope
         return True
     if st.get("consecutive_failures"):
         return (age_s(st.get("last_attempt")) or 0) >= min(cfg.archive.poll_h * 3600, RETRY_AFTER_S)

@@ -40,12 +40,22 @@ def _d():
 
 
 @dc.dataclass
+class CodeCfg:
+    """Which code to run (trackmanager/code.py): a git URL resolved to a read-only snapshot, or a
+    local directory used as it is. None = the checkout this module was loaded from."""
+    repo: str | None = None
+    version: str = "latest"             # latest (the default branch) | a tag, branch or commit
+
+
+@dc.dataclass
 class ProjectCfg:
     name: str = ""
     vla_project_codes: list = dc.field(default_factory=list)
     root: str | None = None
     group: str | None = None            # operators' CADC group: read + inbox write (trackmanager/access.py)
     session_prefix: str = "tm"          # prefix of every session this project submits; keep unique per space
+    code: CodeCfg = dc.field(default_factory=CodeCfg)   # CanfarTrackManager version the controller runs
+    snapshots_dir: str = "code"         # where code snapshots are made (<dir>/<repo>/<sha12>/)
 
 
 @dc.dataclass
@@ -111,7 +121,8 @@ class PipelineCfg:
     image: str = ""
     script: str = "lband_pipeline/lband_reduction_pipeline.py"
     casa_passes: int = 2
-    repo: str | None = str(REPO.parent / "ReductionPipeline")   # ReductionPipeline checkout the worker runs
+    repo: str | None = str(REPO.parent / "ReductionPipeline")   # ReductionPipeline checkout (when code.repo is unset)
+    code: CodeCfg = dc.field(default_factory=CodeCfg)   # ReductionPipeline version; overrides `repo`
     source_configs: str | None = None   # master_config.cfg + calibrator/target cfgs -> VLA_PIPELINE_CONFIG_DIR
     casa_home: str | None = None        # CASA install: bin/casa runs the pipeline, bin/python3 runs QAPlotter
     qa_deps: str | None = None          # QAPlotter + deps for CASA's python (qa/install_qadeps.sh)
@@ -154,7 +165,7 @@ class ReviewCfg:
 class SheetsCfg:                        # used from M4 on (plan §3.5)
     enabled: bool = False
     tracker_id: str | None = None       # spreadsheet ids (the part of the URL after /d/)
-    flagbook_id: str | None = None      # the template workbook: README + the project's flag TEMPLATE
+    flagbook_id: str | None = None      # the template workbook (README + TEMPLATE); unset: init --sheets creates it
     flags_folder_id: str | None = None  # Drive folder holding one flag spreadsheet per track
     credentials: str | None = None      # service-account JSON key, mode 600
     editors: list | None = None         # human editors of protected ranges; unset = sheets.DEFAULT_EDITORS
@@ -170,8 +181,9 @@ class ControllerCfg:
     relaunch_after_d: float | None = None   # days; fractions allowed (tests use seconds / 86400)
     max_workers: dict = dc.field(default_factory=lambda: {"calibrate": 1})   # per worker stage; 0 holds the stage
     max_sessions: int | None = None     # shared cap on live worker sessions across stages
-    quota_tb: float | None = None       # project space allocation; None turns the disk gate off
-    min_free_tb: float | None = None    # the gate keeps this much of quota_tb unreserved
+    quota_tb: float | str | None = None # the space's allocation: auto (read from CephFS), TB, or None (gate off)
+    quota_frac: float = 1.0             # share of the quota this project may use
+    min_free_tb: float | None = None    # the gate keeps this much of the quota unreserved
     auto_retry: int = 1
     keep_running: bool = False          # stay up when every track has settled
     cancel_successor_on_finish: bool = True
@@ -183,6 +195,7 @@ class RetentionCfg:
     trim_work: bool = True
     drop_prev_iter_work: bool = True
     keep_raw_after_done: bool = False
+    keep_calibrator_splits: bool = False   # false: only the target splits move to science_dir at DONE
     science_dir: str = "science"
 
 
@@ -212,8 +225,10 @@ class Limits:
     max_workers: dict
     max_sessions: int | None
     min_free_tb: float | None
-    quota_tb: float | None = None
+    quota_tb: float | str | None = None
     disk_factor: float = 8.0
+    quota_frac: float = 1.0
+    keep_calibrator_splits: bool = False
 
 
 DEFAULT_STAGE_WORKERS = 4               # used when controller.max_workers has no `stage` entry
@@ -236,6 +251,7 @@ class ProjectConfig:
     # set by load(); not part of the YAML
     path: str | None = dc.field(default=None, repr=False)
     root: Path = dc.field(default=Path("."), repr=False)
+    pipeline_dir: Path | None = dc.field(default=None, repr=False)   # set by the controller (code.pick)
 
     # ---- derived values ----------------------------------------------------
     @property
@@ -253,6 +269,10 @@ class ProjectConfig:
     @property
     def science_dir(self) -> Path:
         return self.resolve(self.retention.science_dir)
+
+    @property
+    def snapshots_dir(self) -> Path:
+        return self.resolve(self.project.snapshots_dir)
 
     @property
     def sheets_key(self) -> Path | None:
@@ -299,8 +319,8 @@ class ProjectConfig:
             env.update(CASA_HOME=str(self.resolve(p.casa_home)),
                        CASA_WRAPPER=str(REPO / "casa" / "casa_with_limits.sh"),
                        QA_SCRIPT=str(REPO / "qa" / "run_qa.sh"), SDM_MODE=p.sdm_mode)
-            if p.repo:
-                env["PIPELINE"] = str(self.resolve(p.repo))
+            if self.pipeline_dir or p.repo:
+                env["PIPELINE"] = str(self.pipeline_dir or self.resolve(p.repo))
         if p.qa_deps:
             env["QA_DEPS"] = str(self.resolve(p.qa_deps))
         if p.source_configs:
@@ -315,11 +335,11 @@ class ProjectConfig:
     def limits(self) -> Limits:
         c = self.controller
         return Limits({"stage": DEFAULT_STAGE_WORKERS, **c.max_workers}, c.max_sessions, c.min_free_tb,
-                      c.quota_tb, self.pipeline.disk_factor)
+                      c.quota_tb, self.pipeline.disk_factor, c.quota_frac, self.retention.keep_calibrator_splits)
 
     def reload_limits(self) -> Limits:
-        """Re-read the limits from the file this config came from; keep the current ones if the
-        file can't be read or no longer validates."""
+        """Re-read the limits (and the archive scope: project codes, filters) from the file this
+        config came from; keep the current ones if the file can't be read or no longer validates."""
         if not self.path:
             return self.limits()
         try:
@@ -331,6 +351,11 @@ class ProjectConfig:
         self.controller.max_sessions = fresh.controller.max_sessions
         self.controller.min_free_tb = fresh.controller.min_free_tb
         self.controller.quota_tb = fresh.controller.quota_tb
+        self.controller.quota_frac = fresh.controller.quota_frac
+        # what the archive sync selects: project codes can be added while the controller runs
+        self.project.vla_project_codes = fresh.project.vla_project_codes
+        self.archive = fresh.archive
+        self.inputs.eb_list = fresh.inputs.eb_list
         self.pipeline.disk_factor = fresh.pipeline.disk_factor
         return self.limits()
 
@@ -350,6 +375,11 @@ class ProjectConfig:
         need(self.project.root or str(self.root) != ".", "project.root is required (or pass --root)")
         need(re.fullmatch(r"[A-Za-z0-9]+", self.project.session_prefix or ""),
              "project.session_prefix must be letters and digits")
+        for where, cc in (("project.code", self.project.code), ("pipeline.code", self.pipeline.code)):
+            need(isinstance(cc, CodeCfg) and (cc.repo is None or (isinstance(cc.repo, str) and cc.repo)),
+                 f"{where}.repo must be a git URL or a directory")
+            need(isinstance(cc, CodeCfg) and isinstance(cc.version, str) and re.fullmatch(r"[A-Za-z0-9._/-]+", cc.version or ""),
+                 f"{where}.version must be 'latest' or a tag, branch or commit")
         need(self.inputs.source in ("nrao_link", "arc_path"), "inputs.source must be nrao_link or arc_path")
         f = self.inputs.fetch
         need(isinstance(f.link_hosts, list) and f.link_hosts and all(isinstance(h, str) and h for h in f.link_hosts),
@@ -369,9 +399,12 @@ class ProjectConfig:
         need(c.poll_s > 0 and c.grace_s >= 0, "controller.poll_s must be positive, grace_s non-negative")
         need(c.relaunch_after_d is None or c.relaunch_after_d > 0, "controller.relaunch_after_d must be positive")
         need(c.auto_retry >= 0, "controller.auto_retry must be >= 0")
-        need(c.quota_tb is None or c.quota_tb > 0, "controller.quota_tb must be positive")
+        num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+        need(c.quota_tb is None or c.quota_tb == "auto" or (num(c.quota_tb) and c.quota_tb > 0),
+             "controller.quota_tb must be auto, a positive number of TB, or null")
+        need(num(c.quota_frac) and 0 < c.quota_frac <= 1, "controller.quota_frac must be in (0, 1]")
         need(c.min_free_tb is None or c.min_free_tb >= 0, "controller.min_free_tb must be >= 0")
-        need(c.quota_tb is None or c.min_free_tb is None or c.min_free_tb < c.quota_tb,
+        need(not num(c.quota_tb) or c.min_free_tb is None or c.min_free_tb < c.quota_tb,
              "controller.min_free_tb must be smaller than controller.quota_tb")
         need(0 <= self.pipeline.stage_worker.size_tolerance < 1,
              "pipeline.stage_worker.size_tolerance must be in [0, 1)")
@@ -385,7 +418,7 @@ class ProjectConfig:
              "controller.max_sessions must be an integer >= 0")
         sh = self.sheets
         if sh.enabled:
-            for key in ("tracker_id", "flagbook_id", "flags_folder_id", "credentials"):
+            for key in ("tracker_id", "flags_folder_id", "credentials"):   # flagbook_id: init --sheets makes it
                 need(getattr(sh, key), f"sheets.{key} is required when sheets.enabled is true")
             need(not (sh.tracker_id and sh.tracker_id == sh.flagbook_id),
                  "sheets.tracker_id and sheets.flagbook_id must be different spreadsheets")
@@ -411,8 +444,12 @@ class ProjectConfig:
             if p.source_configs:
                 need(self.resolve(p.source_configs).is_dir(),
                      f"pipeline.source_configs {p.source_configs} is not a directory")
-            if p.casa_home and p.repo:
+            if p.casa_home and p.repo and not p.code.repo:
                 need(self.resolve(p.repo).is_dir(), f"pipeline.repo {p.repo} is not a directory")
+            from .code import is_remote
+            for where, cc in (("project.code", self.project.code), ("pipeline.code", p.code)):
+                if isinstance(cc, CodeCfg) and cc.repo and not is_remote(cc.repo):
+                    need(self.resolve(cc.repo).is_dir(), f"{where}.repo {cc.repo} is not a directory")
             if sh.enabled and sh.credentials:
                 from .gsheets import KeyFileError, check_key
                 try:
@@ -434,7 +471,7 @@ def _build(cls, data, where):
     if not isinstance(data, dict):
         raise ConfigError(f"{where or 'project'}: expected a mapping, got {type(data).__name__}")
     hints = _hints(cls)
-    hidden = ("path", "root") if cls is ProjectConfig else ()   # set by load(), not part of the YAML
+    hidden = ("path", "root", "pipeline_dir") if cls is ProjectConfig else ()   # set by load(), not part of the YAML
     known = [f.name for f in dc.fields(cls) if f.name not in hidden]
     unknown = sorted(set(data) - set(known))
     if unknown:
@@ -488,9 +525,14 @@ def main(argv=None):
         print(val if isinstance(val, str) else json.dumps(val))
     elif a.check:
         print(f"{cfg.project.name}: OK (root {cfg.root})")
+        from .code import is_remote
+        pc = cfg.pipeline.code
         for t in cfg.track_specs() or [{}]:
+            env = cfg.worker_env(t)
+            if pc.repo and is_remote(pc.repo) and "PIPELINE" in env:   # resolved only when a controller starts
+                env["PIPELINE"] = f"<snapshot of {pc.repo} {pc.version}, under {cfg.snapshots_dir}, made at controller start>"
             print(f"worker env for {t.get('eb', '<no tracks>')}:")
-            print(json.dumps(cfg.worker_env(t), indent=1, sort_keys=True))
+            print(json.dumps(env, indent=1, sort_keys=True))
     else:
         print(json.dumps(dc.asdict(cfg), indent=1, default=str))
 

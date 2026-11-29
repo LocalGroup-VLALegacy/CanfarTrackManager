@@ -1,5 +1,6 @@
 """PROMOTING: move the approved iteration out of the track database (plan §3.2 Retention)."""
 from __future__ import annotations
+import os
 import re
 import shutil
 from pathlib import Path
@@ -16,11 +17,12 @@ DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 def image_info(ctl, eb, n, k):
     """The image the approved run used: the configured name, plus a digest if the platform's
-    session record (saved when the attempt ended) carries one."""
+    session record (saved when the attempt ended) carries one, and the code revisions the
+    controller recorded at submit (trackmanager_rev, pipeline_rev)."""
     att = read_json(ctl.r.attempt(eb, n, k)) if k else None
     if not att:
         return {}
-    info = {"image": att.get("request", {}).get("image")}
+    info = {"image": att.get("request", {}).get("image"), **(att.get("code") or {})}
     saved = ctl.r.logs(eb, n, k) / "session_info.json"
     m = DIGEST.search(saved.read_text(errors="ignore")) if saved.exists() else None
     if m:
@@ -37,16 +39,45 @@ def manifest_info(ctl, eb):
                                     "main_rows", "bdf_files", "session", "finished")}
 
 
+CALIBRATOR_SPLIT = "split_calibrators"   # *.ms.split_calibrators: the pipeline's calibrator-only splits
+
+
+def tree_bytes(path: Path) -> int:
+    """Bytes under path (CephFS rbytes when available, else a walk)."""
+    try:
+        return int(os.getxattr(str(path), "ceph.dir.rbytes"))
+    except (OSError, ValueError, AttributeError):
+        return sum(f.stat().st_size for f in path.rglob("*") if f.is_file() and not f.is_symlink()) \
+            if path.is_dir() else path.stat().st_size
+
+
+def drop_calibrator_splits(ctl, st, splits_dir: Path):
+    """Delete the calibrator splits before promotion (retention.keep_calibrator_splits false): only the
+    target splits are kept. Names and sizes go into the state first, so a controller stopped part way
+    still reports them in provenance.json."""
+    gone = st.setdefault("calibrator_splits_deleted", [])
+    for src in sorted(splits_dir.glob(f"*{CALIBRATOR_SPLIT}")) if splits_dir.is_dir() else []:
+        if not any(g["name"] == src.name for g in gone):
+            gone.append({"name": src.name, "bytes": tree_bytes(src)})
+            write_json(ctl.r.state(st["eb"]), st)
+        shutil.rmtree(src) if src.is_dir() and not src.is_symlink() else src.unlink()
+        ctl.event(st["eb"], "retention", "calibrator_splits_deleted",
+                  f"{src.name} ({next(g['bytes'] for g in gone if g['name'] == src.name) / 1e9:.1f} GB) "
+                  "deleted; only target splits are kept")
+
+
 def run(ctl, st):
-    """PROMOTING -> DONE: move the approved iteration's splits to science_dir/<EB>/ and its
-    products to products_dir/<EB>/, write provenance.json, then delete raw/ (unless
-    keep_raw_after_done). Every step is a rename or a check, so a controller killed part way
+    """PROMOTING -> DONE: delete the calibrator splits (unless keep_calibrator_splits), move the
+    approved iteration's target splits to science_dir/<EB>/ and its products to products_dir/<EB>/,
+    write provenance.json, then delete raw/ (unless keep_raw_after_done). Every step is a rename or a check, so a controller killed part way
     repeats it safely on the next cycle. Conflicts go to AWAITING_DECISION."""
     eb, n = st["eb"], st.get("iteration", 1)
     idir, res = ctl.r.iter_dir(eb, n), read_json(ctl.r.result(eb, n)) or {}
     sci, prod = ctl.out_dir("science_dir", eb), Path(res.get("qa_dir") or qa.qa_dir(ctl, eb, n))
     try:
         sci.mkdir(parents=True, exist_ok=True)
+        if not ctl.retention("keep_calibrator_splits"):
+            drop_calibrator_splits(ctl, st, idir / "splits")
         moved = []
         for src in sorted((idir / "splits").glob("*")) if (idir / "splits").is_dir() else []:
             if (sci / src.name).exists():
@@ -70,6 +101,7 @@ def run(ctl, st):
                 "casa_version": res.get("casa_version"), "pipeline_version": res.get("pipeline_version"),
                 "casa_home": res.get("casa_home"), "reduction_pipeline_sha": res.get("reduction_pipeline_sha"),
                 **image_info(ctl, eb, n, st.get("attempt") or 0), "raw": manifest_info(ctl, eb),
+                "calibrator_splits_deleted": st.get("calibrator_splits_deleted") or [],
                 "track_db": str(ctl.r.track(eb)), "promoted": st.get("promoting_at") or iso(),
                 "controller": ctl.me}
         write_json(sci / "provenance.json", prov)

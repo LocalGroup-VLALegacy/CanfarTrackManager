@@ -3,7 +3,7 @@
 The operator creates two empty spreadsheets and shares them with the service account as Editor.
 build() then turns each into the managed tabs, in one atomic batchUpdate per spreadsheet:
 
-  tracker   Track Summary, QA Sign-up, _meta (hidden)
+  tracker   Status (controller health), Track Summary, QA Sign-up, _meta (hidden)
   flag book README, TEMPLATE (copied per EB by the bridge), _meta (hidden)
 
 It is rerunnable: a tab that already exists is left alone and only checked, so build() never
@@ -17,7 +17,8 @@ from . import gsheets, qa, sheets
 from .store import iso
 
 TIME_ZONE = "Etc/GMT"      # stamps are written in UTC; the sheet's own clock should agree
-SHEET_IDS = {"tracker": {"Track Summary": 101, "QA Sign-up": 102, "_meta": 199},
+RECALC = "MINUTE"          # NOW() in the Status tab's heartbeat check refreshes every minute
+SHEET_IDS = {"tracker": {"Track Summary": 101, "QA Sign-up": 102, "Status": 103, "_meta": 199},
              "flagbook": {"README": 201, "TEMPLATE": 202, "_meta": 299}}
 
 
@@ -39,6 +40,10 @@ def expected_tabs(spec, which: str, editors: list[str]) -> dict:
         return _meta_requests(sid, "_meta", editors)
     if which == "tracker":
         out = {}
+        status = spec["tracker"].get("status_tab")
+        if status:
+            out[status["name"]] = (SHEET_IDS[which]["Status"],
+                                   lambda sid: sheets.status_tab_requests(spec, sid, editors), [])
         for t in spec["tracker"]["tabs"]:
             lm = sheets.letters(t["columns"])
             hr = t["header_row"]
@@ -52,7 +57,7 @@ def expected_tabs(spec, which: str, editors: list[str]) -> dict:
     return {"README": (SHEET_IDS[which]["README"], lambda sid: _readme_requests(sid, readme, editors), []),
             fb["template_tab"]: (SHEET_IDS[which]["TEMPLATE"],
                                  lambda sid: sheets.flag_template_requests(spec, sid, editors),
-                                 []),                               # hidden and fully locked
+                                 []),                               # visible; editable by the editors only
             "_meta": (SHEET_IDS[which]["_meta"], meta_tab, [])}
 
 
@@ -92,13 +97,16 @@ def build(cfg, client, which: str, service_account: str, spec=None) -> dict:
     (created, existing, deleted, problems). Sends at most one batchUpdate plus one values write."""
     spec = spec or sheets.load_spec(sheets.SPEC, project_values(cfg))
     editors = editors_for(cfg, service_account)
-    meta = client.meta("properties(title,timeZone),sheets(properties(sheetId,title,index),protectedRanges)")
+    meta = client.meta("properties(title,timeZone,autoRecalc),sheets(properties(sheetId,title,index),protectedRanges)")
     have = {s["properties"]["title"]: s["properties"] for s in meta.get("sheets", [])}
     ids = {p["sheetId"]: t for t, p in have.items()}
     want = expected_tabs(spec, which, editors)
     reqs, created = [], []
     if meta.get("properties", {}).get("timeZone") != TIME_ZONE:
         reqs.append({"updateSpreadsheetProperties": {"properties": {"timeZone": TIME_ZONE}, "fields": "timeZone"}})
+    if which == "tracker" and meta.get("properties", {}).get("autoRecalc") != RECALC:
+        reqs.append({"updateSpreadsheetProperties": {"properties": {"autoRecalc": RECALC},
+                                                     "fields": "autoRecalc"}})
     for i, (title, (sid, builder, _)) in enumerate(want.items()):
         if title in have:
             continue
@@ -148,9 +156,9 @@ def header_drift(spec, client, titles: list[str]) -> list[str]:
 
 
 def _repair_template(spec, client, meta, editors):
-    """An existing TEMPLATE from before it was hidden and locked to operators, or one with a verdict,
-    avoid-refant, Added in iter or Check typed into it: the requests that hide it, lock it and
-    clear those cells. Its flag rows (the project's defaults) are kept."""
+    """An existing TEMPLATE that is hidden (the M4 layout), not locked to the editors, or has a
+    verdict, avoid-refant, Added in iter or Check typed into it: the requests that show it, lock it
+    to the editors and clear those cells. Its flag rows (the project's defaults) are kept."""
     title = spec["flagbook"]["template_tab"]
     sh = next(s for s in meta["sheets"] if s["properties"]["title"] == title)
     sid = sh["properties"]["sheetId"]
@@ -162,9 +170,9 @@ def _repair_template(spec, client, meta, editors):
                  for p in sh.get("protectedRanges", [])]
         reqs.append(sheets._protect(sid, title, [], editors))
         done.append("protection: fully locked")
-    if not sh["properties"].get("hidden"):
-        reqs.append({"updateSheetProperties": {"properties": {"sheetId": sid, "hidden": True}, "fields": "hidden"}})
-        done.append("hidden")
+    if sh["properties"].get("hidden"):    # editors add the project's default flags here
+        reqs.append({"updateSheetProperties": {"properties": {"sheetId": sid, "hidden": False}, "fields": "hidden"}})
+        done.append("shown")
     last = spec["flagbook"]["table"]["last_row"]
     typed = sheets.template_input(spec, client.values_get([f"'{title}'!A1:T{last}"])[0])
     if typed:

@@ -1,10 +1,13 @@
 # Sourced by run_controller.sh and probe_sheets.sh: make the controller's Python dependencies
-# importable, installing missing ones (pinned) into the repo's shared .pydeps/py<ver>/ target.
+# importable, installing missing ones (pinned) into the repo's shared .pydeps/py<ver>/ target
+# (for a code snapshot: <snapshots_dir>/.pydeps/py<ver>/).
 #   tm_pydeps <python> <project.yaml> <backend>
 # Needs REPO set. Exports PYTHONPATH (deps, then the repo).
 tm_pydeps() {
     local PY=$1 CONFIG=$2 BACKEND=${3:-canfar} DEPS NEED=()
-    DEPS="$REPO/.pydeps/py$("$PY" -c 'import sys; print(f"{sys.version_info[0]}{sys.version_info[1]}")')"
+    # a code snapshot is read-only: its deps go next to the snapshots (<snapshots_dir>/.pydeps/)
+    local BASE=$REPO; [[ -f $REPO/SNAPSHOT.json ]] && BASE=$(dirname "$(dirname "$REPO")")
+    DEPS="$BASE/.pydeps/py$("$PY" -c 'import sys; print(f"{sys.version_info[0]}{sys.version_info[1]}")')"
     [[ -d $DEPS ]] && export PYTHONPATH="$DEPS:${PYTHONPATH:-}"
     "$PY" -c "import yaml" 2>/dev/null || NEED+=("pyyaml")
     if [[ $BACKEND == canfar ]] && ! "$PY" -c "import canfar" 2>/dev/null; then NEED+=("canfar==1.3.5"); fi

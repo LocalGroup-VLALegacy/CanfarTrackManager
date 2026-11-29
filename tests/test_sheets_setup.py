@@ -130,7 +130,7 @@ def cfg(tmp_path):
 
 
 def test_build_creates_managed_tabs_and_checks_clean(cfg):
-    for which, titles in (("tracker", ["Track Summary", "QA Sign-up", "_meta"]),
+    for which, titles in (("tracker", ["Status", "Track Summary", "QA Sign-up", "_meta"]),
                           ("flagbook", ["README", "TEMPLATE", "_meta"])):
         f = FakeSheets()
         rep = sheets_setup.build(cfg, f, which, SA)
@@ -247,20 +247,22 @@ def test_init_sheets_step(tmp_path, cfg):
 
 
 def test_init_repairs_a_template_that_was_typed_into_and_unlocked(cfg):
-    """2026-11-24, live: a reviewer typed a flag row and RESTART into TEMPLATE (then visible, with
-    reviewer-editable cells). Rerunning the build hides it, locks it to operators and clears the
-    verdict; flag rows are the project's defaults and stay."""
+    """2026-11-24, live: a reviewer typed a flag row and RESTART into TEMPLATE (then with
+    reviewer-editable cells). Rerunning the build locks it to the editors and clears the verdict;
+    flag rows are the project's defaults and stay. A TEMPLATE hidden by the M4 layout is shown
+    again (M7: editors add the project's default flags there)."""
     f = FakeSheets()
     sheets_setup.build(cfg, f, "flagbook", SA)
     sh = f.sheet("TEMPLATE")
-    sh["properties"]["hidden"] = False
+    assert not sh["properties"].get("hidden")
+    sh["properties"]["hidden"] = True
     sh["protectedRanges"][0]["unprotectedRanges"] = [sheets._grid(202, a) for a in ("D7:O150", "M1", "O1")]
     for a1, v in (("M1", "RESTART"), ("D7", True), ("E7", "TEST"), ("F7", "IC10*"), ("H7", 2)):
         f.set_value("TEMPLATE", a1, v)
     rep = sheets_setup.build(cfg, f, "flagbook", SA)
     assert rep["problems"] == [] and len(rep["repaired"]) == 3, rep
     assert rep["repaired"][2].startswith("cleared M1 ") and "E7" not in rep["repaired"][2]
-    assert f.sheet("TEMPLATE")["properties"]["hidden"] is True
+    assert rep["repaired"][1] == "shown" and not f.sheet("TEMPLATE")["properties"]["hidden"]
     assert f.get_value("TEMPLATE", "M1") is None
     assert (f.get_value("TEMPLATE", "D7"), f.get_value("TEMPLATE", "E7")) == (True, "TEST")   # default row kept
     assert f.get_value("TEMPLATE", "R7").startswith("=IF(")         # formulas kept
@@ -287,3 +289,62 @@ def test_drive_write_check_creates_then_trashes_a_marker():
     (m1, u1, k1), (m2, u2, k2) = s.seen
     assert m1 == "POST" and k1["json"]["parents"] == ["FOLDER"] and k1["params"]["supportsAllDrives"] == "true"
     assert m2 == "PATCH" and u2.endswith("/m1") and k2["json"] == {"trashed": True}
+
+
+def test_status_tab_is_first_locked_and_checks_the_heartbeat(cfg):
+    f = FakeSheets()
+    rep = sheets_setup.build(cfg, f, "tracker", SA)
+    assert rep["problems"] == [] and f.meta()["sheets"][0]["properties"]["title"] == "Status"
+    assert f.props["autoRecalc"] == "MINUTE"
+    check = f.get_value("Status", "B2")
+    assert check.startswith("=IF(B4=") and "3*B5" in check and "STALE" in check
+    assert (f.get_value("Status", "A4"), f.get_value("Status", "A5")) == ("Last heartbeat (UTC)", "Poll interval (s)")
+    spec = sheets.load_spec(sheets.SPEC, sheets_setup.project_values(cfg))
+    lay = sheets.status_layout(spec)
+    assert lay["cells"]["heartbeat"] == "B4" and lay["cells"]["poll_s"] == "B5"
+    assert f.get_value("Status", f"A{lay['alarm_header']}") == "Alarm level"
+    prot = f.sheet("Status")["protectedRanges"]
+    assert len(prot) == 1 and not prot[0]["unprotectedRanges"]
+
+
+def test_status_tab_is_added_to_an_older_tracker(cfg):
+    f = FakeSheets()
+    sheets_setup.build(cfg, f, "tracker", SA)
+    f.batch_update([{"deleteSheet": {"sheetId": sheets_setup.SHEET_IDS["tracker"]["Status"]}}])
+    assert "tracker: tab 'Status' is missing" in sheets_setup.check(
+        sheets.load_spec(sheets.SPEC, sheets_setup.project_values(cfg)), f.meta(), "tracker",
+        sheets_setup.editors_for(cfg, SA))
+    rep = sheets_setup.build(cfg, f, "tracker", SA)
+    assert rep["created"] == ["Status"] and rep["problems"] == []
+
+
+def test_status_cells_fill_alarm_rows_and_clear_the_rest():
+    spec = sheets.load_spec(sheets.SPEC, {"project": {"name": "t"}, "review": {"email_prefix": "QA"},
+                                          "sheets": {"links": {"qa_guide": "", "flag_rows_help": ""}},
+                                          "qa": {"home_url": ""}})
+    lay = sheets.status_layout(spec)
+    n = lay["alarm_last"] - lay["alarm_first"] + 1
+    cells = sheets.status_cells(spec, {"heartbeat": "2026-11-29 10:00:00", "poll_s": 300},
+                                [{"level": "alarm", "message": "m1"}])
+    first = lay["alarm_first"]
+    assert cells["B4"] == "2026-11-29 10:00:00" and cells["B5"] == 300 and cells["B6"] == ""
+    assert (cells[f"A{first}"], cells[f"B{first}"]) == ("alarm", "m1") and cells[f"B{first + 1}"] == ""
+    many = sheets.status_cells(spec, {}, [{"level": "warn", "message": str(i)} for i in range(n + 5)])
+    assert many[f"B{lay['alarm_last']}"].startswith("... 6 more")
+
+
+def test_init_creates_the_template_workbook_once_when_flagbook_id_is_unset(tmp_path):
+    cfg = config.load(project(tmp_path, flagbook_id=None), check_paths=False)   # valid without it
+    root, drive = Root(cfg.root), FakeDrive("FOLDER")
+    fakes = {"T": FakeSheets(spreadsheet_id="T")}
+    client = lambda sid: fakes.get(sid) or FakeSheets.REGISTRY[sid]
+    lines, code = init.sheets_step(cfg, root, make_client=client, drive=drive)
+    made = [f for f in drive.files.values()]
+    assert len(made) == 1 and made[0]["name"] == "VVINGS-test flag template"
+    fid = made[0]["id"]
+    assert code == 1 and any(f"ACTION: set sheets.flagbook_id: {fid}" in ln for ln in lines), lines
+    book = FakeSheets.REGISTRY[fid]
+    assert "TEMPLATE" in [s["properties"]["title"] for s in book.meta()["sheets"]]
+    assert not book.sheet("TEMPLATE")["properties"].get("hidden")
+    lines, code = init.sheets_step(cfg, root, make_client=client, drive=drive)       # rerun: found, not made again
+    assert len(drive.files) == 1 and any(f"template workbook {fid}: found" in ln for ln in lines)

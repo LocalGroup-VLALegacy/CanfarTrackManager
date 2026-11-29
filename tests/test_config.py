@@ -175,7 +175,7 @@ def test_disk_gate_settings_reload_and_validate(tmp_path):
     write(tmp_path, minimal(controller={"quota_tb": 20, "min_free_tb": 3}, pipeline={"disk_factor": 7}))
     lim = cfg.reload_limits()
     assert (lim.quota_tb, lim.min_free_tb, lim.disk_factor) == (20, 3, 7)
-    for bad, msg in [({"quota_tb": 0}, "quota_tb must be positive"),
+    for bad, msg in [({"quota_tb": 0}, "quota_tb must be auto, a positive number"),
                      ({"quota_tb": 2, "min_free_tb": 2}, "smaller than"),
                      ({"min_free_tb": -1}, "min_free_tb must be >= 0")]:
         with pytest.raises(C.ConfigError, match=msg):

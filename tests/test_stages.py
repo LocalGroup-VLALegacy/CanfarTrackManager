@@ -132,3 +132,27 @@ def test_raising_a_limit_mid_run_releases_the_held_tracks(tmp_path):
     p.communicate(timeout=60)
     assert stages(root) == {"a": "DONE", "b": "DONE"}
     assert all("blocked_by" not in read_json(root / "state" / f"{e}.json") for e in "ab")
+
+
+def test_promotion_keeps_only_target_splits(tmp_path):
+    """retention.keep_calibrator_splits false (the default): the calibrator split is deleted at
+    PROMOTING, recorded in provenance.json; the target split is promoted."""
+    cfg, root = make_project(tmp_path, [{"eb": "t", "mode": "ok", "sleep_s": 1, "env": {"CAL_SPLIT": "1"}},
+                                        ])
+    controller(cfg, root)
+    assert stages(root) == {"t": "DONE"}
+    sci = root / "science" / "t"
+    assert sorted(p.name for p in sci.iterdir()) == ["provenance.json", "t.ms.split"]
+    prov = read_json(sci / "provenance.json")
+    assert [g["name"] for g in prov["calibrator_splits_deleted"]] == ["t.ms.split_calibrators"]
+    assert prov["calibrator_splits_deleted"][0]["bytes"] > 0
+    assert not (root / "tracks" / "t" / "iter_1" / "splits").exists()
+    assert any(e["to"] == "calibrator_splits_deleted" for e in events(root))
+
+
+def test_promotion_can_keep_calibrator_splits(tmp_path):
+    cfg, root = make_project(tmp_path, [{"eb": "k", "mode": "ok", "sleep_s": 1, "env": {"CAL_SPLIT": "1"}}],
+                             retention={"keep_calibrator_splits": True})
+    controller(cfg, root)
+    assert sorted(p.name for p in (root / "science" / "k").iterdir()) == \
+        ["k.ms.split", "k.ms.split_calibrators", "provenance.json"]

@@ -23,7 +23,7 @@ from collections import Counter, defaultdict
 
 from . import archive, cfgs, preflight
 from . import config as projconfig
-from .disk import PRODUCTS_FACTOR, SPLIT_FACTOR   # the quota model the disk gate uses (plan §3.2)
+from .disk import PRODUCTS_FACTOR, kept_factor   # the quota model the disk gate uses (plan §3.2)
 from .store import Root, age_s, iso, now, read_json, write_json
 
 ITERATIONS = 3             # assumed iterations per track for the products estimate
@@ -63,7 +63,7 @@ def build(cfg, kept: dict, excluded: dict, results: dict, tables) -> dict:
         "quota": {"total_sdm_tb": round(total / 1e3, 3), "disk_factor": cfg.pipeline.disk_factor,
                   "calibrate_workers": workers,
                   "peak_active_tb": round(sum(sizes[:workers]) * cfg.pipeline.disk_factor / 1e3, 3),
-                  "finished_splits_tb": round(total * SPLIT_FACTOR / 1e3, 3),
+                  "finished_splits_tb": round(total * kept_factor(cfg.retention.keep_calibrator_splits) / 1e3, 3),
                   "products_tb": round(total * PRODUCTS_FACTOR * ITERATIONS / 1e3, 3)},
         "clean": not verdicts.get("preflight_failed"),
     }
@@ -101,10 +101,25 @@ def text(rep: dict) -> str:
     return "\n".join(out)
 
 
+TEMPLATE_PROPS = {"trackmanager": "flag_template"}   # appProperties marking a project's template workbook
+
+
+def template_workbook(cfg, drive) -> tuple[str, str]:
+    """The project's template workbook in the flags folder: the one an earlier run made (found by
+    its appProperties, so a rerun before flagbook_id is set makes no second one), else a new one.
+    Returns (spreadsheet id, "found" | "created")."""
+    props = {**TEMPLATE_PROPS, "project": cfg.name}
+    found = drive.find(props)
+    if found:
+        return found[0]["id"], "found"
+    return drive.create_spreadsheet(f"{cfg.name} flag template", props)["id"], "created"
+
+
 def sheets_step(cfg, root: Root, make_client=None, drive=None) -> tuple[list[str], int]:
     """Build/check the tracker and the template workbook, and check the flags folder. Returns
     (report lines, exit code). make_client(id) -> client and drive (tests pass fakes; default
-    gsheets.SheetsClient / DriveClient with the project's key)."""
+    gsheets.SheetsClient / DriveClient with the project's key). With sheets.flagbook_id unset, the
+    template workbook is created in the flags folder first (then set its id in project.yaml)."""
     from . import gsheets, sheets_setup
     if not cfg.sheets.enabled:
         return ["sheets: sheets.enabled is false in project.yaml; nothing to build"], 2
@@ -117,8 +132,20 @@ def sheets_step(cfg, root: Root, make_client=None, drive=None) -> tuple[list[str
     except gsheets.KeyFileError as e:
         return [f"sheets: {e}"], 2
     out, code, reports = [f"sheets: service account {sa}"], 0, []
+    folder_id = cfg.sheets.flags_folder_id
+    drive = drive or gsheets.DriveClient(folder_id, credentials=cfg.sheets_key)
+    flagbook_id, made = cfg.sheets.flagbook_id, None
+    if not flagbook_id:
+        try:
+            flagbook_id, made = template_workbook(cfg, drive)
+        except gsheets.SheetsError as e:
+            return out + [f"  template workbook: could not create it in the flags folder {folder_id}: {e}"
+                          + (" (is the folder shared with the service account as Editor?)"
+                             if e.status in (403, 404) else "")], 2
+        out.append(f"  template workbook {flagbook_id}: {made} in the flags folder "
+                   f"(https://docs.google.com/spreadsheets/d/{flagbook_id}/edit)")
     for which, label, sid in (("tracker", "tracker", cfg.sheets.tracker_id),
-                              ("flagbook", "template workbook", cfg.sheets.flagbook_id)):
+                              ("flagbook", "template workbook", flagbook_id)):
         client = make_client(sid) if make_client else gsheets.SheetsClient(sid, credentials=cfg.sheets_key)
         try:
             rep = sheets_setup.build(cfg, client, which, sa)
@@ -134,9 +161,8 @@ def sheets_step(cfg, root: Root, make_client=None, drive=None) -> tuple[list[str
                    + (f"; TEMPLATE repaired: {'; '.join(rep['repaired'])}" if rep.get("repaired") else ""))
         out += [f"    PROBLEM: {p}" for p in rep["problems"]]
         code = code or (1 if rep["problems"] else 0)
-    folder_id = cfg.sheets.flags_folder_id
     try:
-        f = (drive or gsheets.DriveClient(folder_id, credentials=cfg.sheets_key)).check_writable()
+        f = drive.check_writable()
         out.append(f"  flags folder {folder_id}: writable; one flag spreadsheet per track is created here"
                    + (" (a shared drive: it owns the track sheets, and storage counts against it)"
                       if f.get("shared_drive") else " (the service account owns the track sheets)"))
@@ -147,8 +173,12 @@ def sheets_step(cfg, root: Root, make_client=None, drive=None) -> tuple[list[str
     if reports:
         out.append("  protected-range editors: " + ", ".join(reports[0]["editors"]))
         out.append("  share by hand, as Editor: the tracker and the flags folder with the reviewers (protection "
-                   "limits them to the sign-up cells and the flag rows/verdict cells); all three with the "
-                   "service account. The template workbook needs only the operators.")
+                   "limits them to the sign-up cells and the flag rows/verdict cells), and both with the "
+                   "service account. The template workbook in the flags folder is visible to reviewers; its "
+                   "TEMPLATE tab is editable by the editors above only.")
+    if made:
+        out.append(f"  ACTION: set sheets.flagbook_id: {flagbook_id} in {cfg.path}; the controller needs it")
+        code = code or 1
     stamp = now().strftime("%Y%m%dT%H%M%SZ")
     (root.path / "reports").mkdir(parents=True, exist_ok=True)
     write_json(root.path / "reports" / f"sheets-{stamp}.json", {"generated": iso(), "service_account": sa,

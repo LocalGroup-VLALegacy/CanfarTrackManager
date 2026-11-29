@@ -20,46 +20,11 @@ service reports it as the node's `groupread` property (tested 2026-11-21).
 The project group (e.g. `VVINGS`) is for operators who need read/write on the whole space. The QA
 group is separate, so reviewers never see `tracks/`, `inbox/` or `secrets/`.
 
-## One-time setup (operator)
-
-1. **Create the group.** Sign in at CADC Group Management
-   (https://www.cadc-ccda.hia-iha.nrc-cnrc.gc.ca/en/groups/) with your CADC account. Select
-   **New Group**, give a **Name** (e.g. `VVINGS-QA`) and a **Description**, then **Create**. You own
-   the group, so you are its administrator.
-2. **Add yourself as a member, as well as administrator.** Open the group, use **Add member**, then
-   **Update**. The controller and your own sessions can name the group in an ACL only if it
-   resolves inside the session, and a session knows only the groups its owner belonged to when it
-   started.
-3. **Add the reviewers.** Same dialog: **Add member** for each reviewer's CADC username, then
-   **Update**. Optionally add a second operator under **Add administrator** so membership doesn't
-   depend on one person.
-4. **Start a new session** (any kind). Memberships are read once, at session start. Check that
-   `getent group VVINGS-QA` prints a line there.
-5. **Let the group reach the QA folder.** ARC checks every folder on the way down, so the group
-   needs traverse rights (`x`, which does not allow listing) on each folder above the QA folder,
-   and read on the QA folder itself. In that session, with the planned path:
-
-   ```bash
-   G=VVINGS-QA
-   QA=/arc/projects/VVINGS/calibrated/products
-   mkdir -p "$QA"
-   setfacl -m g:$G:--x /arc/projects/VVINGS /arc/projects/VVINGS/calibrated   # traverse only
-   setfacl -m g:$G:rX "$QA" && setfacl -d -m g:$G:rX "$QA"                    # read + inherited
-   getfacl -p /arc/projects/VVINGS "$QA" | grep "$G"
-   ```
-
-   The controller does the last line itself on every new track and iteration folder when
-   `qa.group` is set, because files moved in from the track database keep their old ACLs.
-   Storage Management can do the same thing from a browser: open the folder's permissions editor
-   and set the group as **Read**. It does not change existing child folders, and it has no
-   traverse-only setting for the parent folders, so the commands above are the reliable route.
-6. **Configure the project.** In the project config:
-
-   ```json
-   "qa": {"products_dir": "/arc/projects/VVINGS/calibrated/products", "group": "VVINGS-QA"}
-   ```
-
-   Start (or restart) the controller session after step 4, so that it sees the group.
+Setting it up: `getting_started.md`, step 7. The controller sets group read (`setfacl`, with a
+default entry) on every new track and iteration folder when `qa.group` is set, because files
+moved in from the track database keep their old ACLs. The group must resolve in the controller's
+session (`getent group <qa.group>`), so the controller's account must be a member and its session
+must start after joining.
 
 ## Check it with a reviewer account (needs a second CADC account in the group)
 

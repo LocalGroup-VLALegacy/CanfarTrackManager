@@ -41,6 +41,27 @@ hold_color: "#ffd966"   # Stage cell when the track is on HOLD: the bridge write
 
 tracker:
   title: "${project.name} Tracks"
+  # Controller health (M7): the first tab, written by the controller each cycle, read-only for all
+  # but the editors. Column A labels, column B values. B2 is a formula on the heartbeat (B4) and the
+  # poll interval (B5); the spreadsheet recalculates every minute, so a dead controller shows as
+  # STALE without any script.
+  status_tab:
+    name: Status
+    title: "Controller status (written by the controller each cycle; times in UTC)"
+    check: >-
+      =IF(B4="", "NO CONTROLLER YET", IF((NOW()-B4)*86400 > 3*B5,
+      "STALE: no controller heartbeat for "&TEXT((NOW()-B4)*24, "0.0")&" h; the controller is not running", "OK"))
+    rows:                    # from row 4: [label, value key]; the first two feed the check formula
+      - [Last heartbeat (UTC), heartbeat]
+      - [Poll interval (s), poll_s]
+      - [Controller session, holder]
+      - [Owner, owner]
+      - [Code, code]
+      - [Certificate expires, cert]
+      - [Disk, disk]
+      - [Space, space]
+      - [Tracks by stage, stages]
+    alarm_rows: 30           # alarms (level, message) below the rows above, after a header row
   tabs:
     - name: Track Summary
       purpose: One row per EB. Entirely read-only for reviewers.

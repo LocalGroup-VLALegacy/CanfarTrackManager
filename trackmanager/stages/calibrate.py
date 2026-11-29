@@ -44,7 +44,7 @@ def submit(ctl, st):
            "request": {"image": ctl.cfg.pipeline.image, "cmd": ctl.cfg.pipeline.worker.cmd,
                        "args": ctl.cfg.worker_args(), "env": env,
                        "cores": res.cores, "ram": res.ram},
-           "ids": None, "last_status": None, "platform_saved": False}
+           "ids": None, "last_status": None, "platform_saved": False, "code": ctl.code_revs()}
     a = attempt_ref(ctl, st, k)
     if not create(a, att):
         st["attempt"] = k

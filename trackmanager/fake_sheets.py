@@ -25,6 +25,19 @@ def _col(letters: str) -> int:
     return n - 1
 
 
+# SpreadsheetProperties fields the real API knows; anything else is HTTP 400 there (M7: a misnamed
+# recalculation field passed every fake test and failed live).
+SPREADSHEET_PROPERTIES = {"title", "locale", "autoRecalc", "timeZone", "defaultFormat",
+                          "iterativeCalculationSettings", "spreadsheetTheme",
+                          "importFunctionsExternalUrlAccessAllowed"}
+
+
+def _check_props(names):
+    bad = sorted(set(names) - SPREADSHEET_PROPERTIES)
+    if bad:
+        raise SheetsError(f"Request contains an invalid argument (unknown spreadsheet properties {bad})", 400)
+
+
 class FakeSheets:
     REGISTRY: dict = {}          # in-memory spreadsheets by id, for copy_sheet_to and FakeDrive
 
@@ -90,6 +103,9 @@ class FakeSheets:
     # ---- API (same as SheetsClient) ----------------------------------------------------------
     def meta(self, fields=None) -> dict:
         self.calls += 1
+        m = re.match(r"\s*properties\(([^)]*)\)", fields or "")
+        if m:
+            _check_props(n.strip() for n in m.group(1).split(","))
         return {"spreadsheetId": self.id, "properties": dict(self.props),
                 "sheets": [{"properties": copy.deepcopy(sh["properties"]),
                             **({"protectedRanges": copy.deepcopy(sh["protectedRanges"])} if sh["protectedRanges"] else {})}
@@ -152,6 +168,7 @@ class FakeSheets:
                     sh["properties"][f] = p[f]
             return {}
         if kind == "updateSpreadsheetProperties":
+            _check_props(list(body["properties"]) + [f.strip() for f in body["fields"].split(",")])
             for f in body["fields"].split(","):
                 if f in body["properties"]:
                     self.props[f] = body["properties"][f]

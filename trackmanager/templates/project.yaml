@@ -9,6 +9,10 @@ project:
   root: /arc/projects/<space>/vla-calib/<project-name>   # the track database lives here
   group: <space>                            # operators' CADC group: read the root, act on the dashboard (access.py)
   session_prefix: tm                        # prefix of every session this project submits; unique per project space
+  code:                                     # CanfarTrackManager the controller and workers run (trackmanager/code.py)
+    repo: https://github.com/LocalGroup-VLALegacy/CanfarTrackManager.git   # a git URL, or a local checkout (development)
+    version: latest                         # latest (default branch) | a tag, branch or commit; re-read at each handoff
+  snapshots_dir: code                       # read-only code snapshots, <dir>/<repo>/<sha12>/
 
 inputs:
   source: arc_path                          # nrao_link | arc_path (SDM directory or NRAO tar)
@@ -35,7 +39,9 @@ pipeline:
   image: images.canfar.net/<harbor>/vla-calib:<tag>      # recorded in the job log
   script: lband_pipeline/lband_reduction_pipeline.py
   casa_passes: 2
-  repo: /arc/home/<user>/vla_processing/ReductionPipeline   # ReductionPipeline checkout
+  code:                                     # ReductionPipeline version (resolved when the controller starts)
+    repo: https://github.com/LocalGroup-VLALegacy/ReductionPipeline.git    # or a local checkout
+    version: latest
   source_configs: config/pipeline           # master_config.cfg + calibrator/target cfgs -> VLA_PIPELINE_CONFIG_DIR
   casa_home: /arc/home/<user>/casa-6.6.6-18-pipeline-2025.1.0.37-py3.10.el8   # bin/casa must exist
   qa_deps: /arc/projects/<space>/shared/qadeps/casa-6.6.6-18-py3.10          # qa/install_qadeps.sh
@@ -78,7 +84,7 @@ review:
 sheets:                                     # Google tracker + flag book (M4; setup: docs/sheets_setup.md)
   enabled: false
   tracker_id: null                          # spreadsheet ids: the part of the URL between /d/ and /edit
-  flagbook_id: null                         # template workbook (README + the project's flag TEMPLATE)
+  flagbook_id: null                         # template workbook (README + TEMPLATE); init --sheets creates it, then set its id here
   flags_folder_id: null                     # Drive folder (shared with the service account) for one flag spreadsheet per track
   credentials: secrets/gsheets.json         # service-account JSON key; must be mode 600
   editors: [koch.eric.w@gmail.com]          # humans who may edit protected ranges (the service account is added)
@@ -92,8 +98,9 @@ controller:
   relaunch_after_d: 5                       # days; hand off to a successor (cert and 14-day limit)
   max_workers: {calibrate: 20}              # per worker stage (calibrate, stage; stage defaults to 4); re-read every cycle; 0 holds a stage
   max_sessions: null                        # shared cap across stages
-  quota_tb: null                            # the space's allocation; null turns the disk gate off
-  min_free_tb: null                         # the gate keeps this much of quota_tb unreserved
+  quota_tb: auto                            # auto: the space's CephFS quota; or TB; null turns the disk gate off
+  quota_frac: 1.0                           # share of that quota this project may use
+  min_free_tb: null                         # the gate keeps this much of the quota unreserved
   auto_retry: 1
   keep_running: false                       # true: stay up when every track has settled
   cancel_successor_on_finish: true
@@ -103,6 +110,7 @@ retention:
   trim_work: true
   drop_prev_iter_work: true
   keep_raw_after_done: false
+  keep_calibrator_splits: false             # false: only the target splits are kept at DONE
   science_dir: calibrated/science
 
 # Tracks seeded from this file until archive sync (M2) discovers them.

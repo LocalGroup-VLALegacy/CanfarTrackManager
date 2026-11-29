@@ -37,29 +37,17 @@ answers `PermissionDenied: vos://cadc.nrc.ca~arc/projects/<space>`, even for the
 in and reload.
 The viewers group must be a different group, since viewers can read `tracks/`.
 
-### Set it up (the controller's account, once per run root)
+### What `access.py` sets
 
-1. **Create the viewers group** at CADC Group Management (as in `docs/qa_access.md`, step 1). Add
-   yourself as a member and add the viewers. Add the other operators to the project group.
-2. **Start a new session.** A session knows only the groups its owner had when it started.
-   Check that `getent group VVINGS` and `getent group VVINGS-view` print a line.
-3. **Set the groups** in `project.yaml`: `project.group: VVINGS`, `dashboard.viewers_group: VVINGS-view`.
-4. **Apply the ACLs:**
-
-   ```bash
-   python -m trackmanager.access --project <project.yaml>            # print the plan and any drift
-   python -m trackmanager.access --project <project.yaml> --apply    # set it
-   ```
-
-   This creates the standard folders, then sets POSIX ACLs (`setfacl`). These are what ARC treats as
-   Storage Management's group grants. It also sets default entries, so files the controller
-   writes later inherit them.
-   - It gives both groups traverse-only access (`--x`) on the folders between the project space
-     and the run root.
-   - It never follows `raw/` symlinks into the operator's input data (`setfacl -R -P`).
-   - Viewers get no default entry on the run root itself. A new top-level folder is therefore
-     closed to them until it is added to `trackmanager/access.py`.
-5. **Restart the controller** if it was running, so its session sees the groups.
+Setting it up: `getting_started.md`, step 8. `python -m trackmanager.access --project <project.yaml> --apply`
+creates the standard folders and sets POSIX ACLs (`setfacl`), which ARC treats as Storage
+Management's group grants, with default entries so files the controller writes later inherit them.
+- Both groups get traverse-only access (`--x`) on the folders between the project space and the
+  run root.
+- It never follows `raw/` symlinks into the operator's input data (`setfacl -R -P`).
+- Viewers get no default entry on the run root itself, so a new top-level folder is closed to them
+  until it is added to `trackmanager/access.py`.
+- Restart the controller after a group change, so its session sees the groups.
 
 The controller never changes ACLs. At start, and every 12 cycles, it compares them with the
 plan. Any drift is reported in `state/summary.json` (`access`), as an event, and as a dashboard
@@ -95,7 +83,7 @@ It refreshes every minute. The **Refresh** button refreshes at once.
 
 | Tab | Shows |
 |---|---|
-| Header | controller state (running / STALE / exited), its session and account, your account and mode; alarms: stale heartbeat, cert < 48 h, archive sync, Sheets errors and protection drift, ACL drift, orphan sessions, disk gate |
+| Header | controller state (running / STALE / exited), its session and account, your account and mode; alarms: stale heartbeat, cert < 48 h, archive sync, Sheets errors and protection drift, ACL drift, orphan sessions, disk gate, project space ≥ 90% full |
 | Overview | worker slots, disk model, archive and Sheets health, cert days left; **Needs you** (decisions, data requests, stale requests, reviewer and operator holds, many iterations, the Sheets bridge's items); counts by target × config × stage |
 | Tracks | every track with header filters (type part of an EB name under `eb`); click a row to select it; for the selected one: iterations (attempts, verdicts, QA links), changes in `manual_flagging.txt` / `refant_ignore.txt` between iterations, events, and **actions** |
 | Jobs | every job, filtered by kind, status and failure class, or by typing under any column header (e.g. a track under `eb`); failure rate and wall time by array config; click a job row for the last 200 kB of any of its log files |
@@ -231,7 +219,8 @@ honours a `setfacl` **write** grant; so far only read grants are verified.
 - `protection`: A protected range in the tracker or a flag sheet was removed or changed (reviewers may now edit cells they should not). Rerun init --sheets to repair.
 - `access`: The run root's ACLs differ from the plan in trackmanager/access.py (who may read or act). Fix with python -m trackmanager.access --project <yaml> --apply.
 - `workers`: Worker sessions with this project's name prefix that the database does not expect. They hold worker slots until they end.
-- `disk`: Tracks wait because the disk model says they would not fit in controller.quota_tb.
+- `disk`: Tracks wait because the disk model says they would not fit in the quota (controller.quota_tb, auto = the space's CephFS quota, times quota_frac).
+- `space`: The project space's real usage (CephFS ceph.dir.rbytes) has reached 90% of its quota. Writes fail at 100%: free space, or ask CANFAR support for more.
 - `summary`: state/summary.json was not rewritten for 3 polls although the controller's heartbeat is fresh.
 
 ### Needs-you items
