@@ -57,6 +57,9 @@ def main(argv=None):
               f"{'; ' + str(d['unsized_tracks']) + ' tracks of unknown size' if d.get('unsized_tracks') else ''})")
     elif d:
         print(f"disk       gate off (controller.quota_tb is not set); model holds {d['modelled_used_tb']} TB")
+    if d.get("space"):
+        print(f"space      {d['space']}: {d['space_used_tb']} of {d['space_quota_tb']} TB used "
+              f"({d['space_used_frac']:.0%}); this project {d['project_used_tb']} TB, outside it {d['outside_used_tb']} TB")
     summ = full.get("ebs", {})
     wid = max([14] + [len(eb) + 2 for eb in summ])
     print(f"\n{'EB':<{wid}}{'stage':<24}{'iter':>4}{'att':>4}  {'hold':<5}{'queue':>6}  detail")

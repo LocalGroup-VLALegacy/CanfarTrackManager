@@ -181,8 +181,9 @@ class ControllerCfg:
     relaunch_after_d: float | None = None   # days; fractions allowed (tests use seconds / 86400)
     max_workers: dict = dc.field(default_factory=lambda: {"calibrate": 1})   # per worker stage; 0 holds the stage
     max_sessions: int | None = None     # shared cap on live worker sessions across stages
-    quota_tb: float | None = None       # project space allocation; None turns the disk gate off
-    min_free_tb: float | None = None    # the gate keeps this much of quota_tb unreserved
+    quota_tb: float | str | None = None # the space's allocation: auto (read from CephFS), TB, or None (gate off)
+    quota_frac: float = 1.0             # share of the quota this project may use
+    min_free_tb: float | None = None    # the gate keeps this much of the quota unreserved
     auto_retry: int = 1
     keep_running: bool = False          # stay up when every track has settled
     cancel_successor_on_finish: bool = True
@@ -224,8 +225,9 @@ class Limits:
     max_workers: dict
     max_sessions: int | None
     min_free_tb: float | None
-    quota_tb: float | None = None
+    quota_tb: float | str | None = None
     disk_factor: float = 8.0
+    quota_frac: float = 1.0
     keep_calibrator_splits: bool = False
 
 
@@ -333,8 +335,7 @@ class ProjectConfig:
     def limits(self) -> Limits:
         c = self.controller
         return Limits({"stage": DEFAULT_STAGE_WORKERS, **c.max_workers}, c.max_sessions, c.min_free_tb,
-                      c.quota_tb, self.pipeline.disk_factor,
-                      keep_calibrator_splits=self.retention.keep_calibrator_splits)
+                      c.quota_tb, self.pipeline.disk_factor, c.quota_frac, self.retention.keep_calibrator_splits)
 
     def reload_limits(self) -> Limits:
         """Re-read the limits from the file this config came from; keep the current ones if the
@@ -350,6 +351,7 @@ class ProjectConfig:
         self.controller.max_sessions = fresh.controller.max_sessions
         self.controller.min_free_tb = fresh.controller.min_free_tb
         self.controller.quota_tb = fresh.controller.quota_tb
+        self.controller.quota_frac = fresh.controller.quota_frac
         self.pipeline.disk_factor = fresh.pipeline.disk_factor
         return self.limits()
 
@@ -393,9 +395,12 @@ class ProjectConfig:
         need(c.poll_s > 0 and c.grace_s >= 0, "controller.poll_s must be positive, grace_s non-negative")
         need(c.relaunch_after_d is None or c.relaunch_after_d > 0, "controller.relaunch_after_d must be positive")
         need(c.auto_retry >= 0, "controller.auto_retry must be >= 0")
-        need(c.quota_tb is None or c.quota_tb > 0, "controller.quota_tb must be positive")
+        num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+        need(c.quota_tb is None or c.quota_tb == "auto" or (num(c.quota_tb) and c.quota_tb > 0),
+             "controller.quota_tb must be auto, a positive number of TB, or null")
+        need(num(c.quota_frac) and 0 < c.quota_frac <= 1, "controller.quota_frac must be in (0, 1]")
         need(c.min_free_tb is None or c.min_free_tb >= 0, "controller.min_free_tb must be >= 0")
-        need(c.quota_tb is None or c.min_free_tb is None or c.min_free_tb < c.quota_tb,
+        need(not num(c.quota_tb) or c.min_free_tb is None or c.min_free_tb < c.quota_tb,
              "controller.min_free_tb must be smaller than controller.quota_tb")
         need(0 <= self.pipeline.stage_worker.size_tolerance < 1,
              "pipeline.stage_worker.size_tolerance must be in [0, 1)")

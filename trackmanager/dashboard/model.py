@@ -24,6 +24,7 @@ from .. import states as S
 from ..store import Root, age_s, parse_iso, read_json, read_jsonl
 
 CERT_ALARM_H = 48
+SPACE_ALARM_FRAC = 0.9  # alarm when the space's real usage reaches this share of its quota
 DEFAULT_POLL_S = 300
 STALE_REQUEST_H = 48
 TAIL_BYTES = 200_000
@@ -219,6 +220,11 @@ class RunView:
             out.append({"level": "warn", "kind": "stale_request",
                         "message": f"{len(stale)} data request(s) older than {self.stale_request_h:g} h with no link: "
                                    + ", ".join(i["eb"] for i in stale[:3]) + (" …" if len(stale) > 3 else "")})
+        dk = self.summary.get("disk") or {}
+        if (dk.get("space_used_frac") or 0) >= SPACE_ALARM_FRAC:
+            out.append({"level": "alarm", "kind": "space",
+                        "message": f"project space {dk.get('space')} is {dk['space_used_frac']:.0%} full "
+                                   f"({dk.get('space_used_tb')} of {dk.get('space_quota_tb')} TB); writes fail at 100%"})
         disk_blocked = [eb for eb, st in self.ebs.items() if str(st.get("blocked_by") or "").startswith("disk")]
         if disk_blocked:
             out.append({"level": "warn", "kind": "disk",

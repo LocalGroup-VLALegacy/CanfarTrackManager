@@ -109,3 +109,37 @@ def test_keeping_calibrator_splits_keeps_all_four_in_the_model():
     assert disk.held_gb(done, 100, F, kept_split=disk.kept_factor(True)) == pytest.approx(
         100 * (disk.SPLIT_FACTOR + disk.PRODUCTS_FACTOR))
 
+
+def xattrs(table):
+    """A fake getx over {path: {name: value}}."""
+    return lambda p, name: table.get(str(p), {}).get(name)
+
+
+def test_space_usage_reads_the_nearest_quota_and_this_projects_folders(tmp_path):
+    space, root, prod = tmp_path, tmp_path / "proj" / "root", tmp_path / "calibrated" / "products"
+    for d in (root, prod):
+        d.mkdir(parents=True)
+    getx = xattrs({str(space): {"ceph.quota.max_bytes": 10e12, "ceph.dir.rbytes": 4e12},
+                   str(root): {"ceph.dir.rbytes": 1e12}, str(prod): {"ceph.dir.rbytes": 0.5e12},
+                   str(root / "science"): {"ceph.dir.rbytes": 0.3e12}})
+    u = disk.space_usage(root, own=(prod, root / "science"), getx=getx)   # science is inside root
+    assert u == {"space": str(space), "quota_gb": 10e3, "space_used_gb": 4e3, "project_used_gb": 1.5e3}
+    assert disk.space_usage(root, getx=xattrs({})) is None
+
+
+def test_auto_quota_counts_usage_outside_the_project():
+    usage = {"space": "/s", "quota_gb": 10e3, "space_used_gb": 6e3, "project_used_gb": 1e3}  # 5 TB elsewhere
+    g = disk.Gate([], lim(quota="auto"), lambda s: {}, usage)
+    assert g.free() == pytest.approx(5e3)
+    assert g.admit(st("b", S.CALIBRATING, S.QUEUED, size=1e3)).startswith("disk: needs 7.00 TB, 5.00 TB free")
+    assert disk.Gate([], lim(quota="auto"), lambda s: {}, None).quota is None     # off CephFS: gate off
+    summ = g.summary()
+    assert (summ["space_quota_tb"], summ["outside_used_tb"], summ["space_used_frac"]) == (10, 5, 0.6)
+
+
+def test_quota_frac_caps_the_projects_share():
+    usage = {"space": "/s", "quota_gb": 10e3, "space_used_gb": 1e3, "project_used_gb": 1e3}
+    l = Limits({"calibrate": 9}, None, 0, "auto", F, 0.3)
+    g = disk.Gate([st("a", S.CALIBRATING, S.QUEUED, size=100)], l, lambda s: {}, usage)
+    assert g.free() == pytest.approx(3e3 - 100)        # 30% of 10 TB, minus the queued track's raw data
+    assert disk.Gate([], Limits({"calibrate": 9}, None, 0, 4.0, F, 0.5), lambda s: {}).free() == pytest.approx(2e3)

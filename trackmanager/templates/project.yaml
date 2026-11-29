@@ -98,8 +98,9 @@ controller:
   relaunch_after_d: 5                       # days; hand off to a successor (cert and 14-day limit)
   max_workers: {calibrate: 20}              # per worker stage (calibrate, stage; stage defaults to 4); re-read every cycle; 0 holds a stage
   max_sessions: null                        # shared cap across stages
-  quota_tb: null                            # the space's allocation; null turns the disk gate off
-  min_free_tb: null                         # the gate keeps this much of quota_tb unreserved
+  quota_tb: auto                            # auto: the space's CephFS quota; or TB; null turns the disk gate off
+  quota_frac: 1.0                           # share of that quota this project may use
+  min_free_tb: null                         # the gate keeps this much of the quota unreserved
   auto_retry: 1
   keep_running: false                       # true: stay up when every track has settled
   cancel_successor_on_finish: true

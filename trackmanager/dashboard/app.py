@@ -287,6 +287,9 @@ class Dashboard:
                          f"(keeping {d['min_free_tb']} TB).")
         elif d:
             lines.append(f"Disk gate off (no `controller.quota_tb`); the model holds {d.get('modelled_used_tb')} TB.")
+        if d.get("space"):
+            lines.append(f"Space {d['space']}: {d['space_used_tb']} of {d['space_quota_tb']} TB used "
+                         f"({d['space_used_frac']:.0%}); this project {d['project_used_tb']} TB, outside it {d['outside_used_tb']} TB.")
         if s.get("archive"):
             a = s["archive"]
             lines.append(f"Archive sync: last ok {a.get('last_ok')}, {a.get('ebs')} EBs.")

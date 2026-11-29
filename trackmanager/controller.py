@@ -426,7 +426,10 @@ class Controller:
         self.orphans = set(orphans)
         by_kind = {kind: sum(self.worker_kind(n) == kind for n in orphans.values())
                    for kind in S.WORKER_KINDS}
-        gate = disk.Gate(tracks, limits, self.spec)
+        usage = disk.space_usage(self.r.path, own=(self.cfg.products_dir, self.cfg.science_dir))
+        if usage:
+            self.space = usage
+        gate = disk.Gate(tracks, limits, self.spec, usage or getattr(self, "space", None))  # last good read
         plan = scheduler.plan(tracks, limits, by_kind, admit=gate.admit,
                               priority=lambda st: self.spec(st).get("priority", 0))
         self.disk = gate.summary()

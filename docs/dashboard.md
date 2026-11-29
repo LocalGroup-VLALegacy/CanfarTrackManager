@@ -231,7 +231,8 @@ honours a `setfacl` **write** grant; so far only read grants are verified.
 - `protection`: A protected range in the tracker or a flag sheet was removed or changed (reviewers may now edit cells they should not). Rerun init --sheets to repair.
 - `access`: The run root's ACLs differ from the plan in trackmanager/access.py (who may read or act). Fix with python -m trackmanager.access --project <yaml> --apply.
 - `workers`: Worker sessions with this project's name prefix that the database does not expect. They hold worker slots until they end.
-- `disk`: Tracks wait because the disk model says they would not fit in controller.quota_tb.
+- `disk`: Tracks wait because the disk model says they would not fit in the quota (controller.quota_tb, auto = the space's CephFS quota, times quota_frac).
+- `space`: The project space's real usage (CephFS ceph.dir.rbytes) has reached 90% of its quota. Writes fail at 100%: free space, or ask CANFAR support for more.
 - `summary`: state/summary.json was not rewritten for 3 polls although the controller's heartbeat is fresh.
 
 ### Needs-you items
