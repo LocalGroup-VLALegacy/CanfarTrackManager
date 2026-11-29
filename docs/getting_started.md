@@ -128,7 +128,36 @@ With `project.group` and, optionally, `dashboard.viewers_group` set:
 python -m trackmanager.access --project <root>/project.yaml            # the plan and any drift
 python -m trackmanager.access --project <root>/project.yaml --apply
 ```
-Each member runs the dashboard in their own notebook session (`dashboard.md`).
+Each member runs the dashboard in their own notebook session (`dashboard.md`). To save them a
+checkout of this repo, put one shared notebook in the run root, `<root>/Dashboard.ipynb`, with this
+cell. It loads CanfarTrackManager from the snapshot the controller runs, so it needs `project.code`
+set to a git URL (step 3); the snapshot appears once the controller has started.
+```python
+import json, sys
+from pathlib import Path
+
+ROOT = "/arc/projects/<space>/<name>"                            # project.root
+SNAPSHOTS = Path("/arc/projects/<space>/shared/code/CanfarTrackManager")   # <project.snapshots_dir>/CanfarTrackManager
+
+def controller_code():
+    """The CanfarTrackManager snapshot the controller runs, else the newest snapshot."""
+    try:
+        p = Path(json.loads(Path(ROOT, "controller", "heartbeat.json").read_text())["code"]["trackmanager"]["path"])
+        if (p / "SNAPSHOT.json").exists():
+            return p
+    except (OSError, KeyError, ValueError):
+        pass
+    snaps = sorted(SNAPSHOTS.glob("*/SNAPSHOT.json"), key=lambda f: json.loads(f.read_text())["made"])
+    if not snaps:
+        raise SystemExit(f"no CanfarTrackManager snapshot in {SNAPSHOTS}")
+    return snaps[-1].parent
+
+sys.path.insert(0, str(controller_code()))
+from trackmanager.dashboard import app
+app.show(ROOT, refresh_s=60)
+```
+Members open it in their own session, started after they joined the group. Every member shares
+the file, so ask them not to save edits or outputs into it.
 
 ## 9. Start
 1. Set `controller.max_workers: {calibrate: 0, stage: 0}`, then:
