@@ -295,7 +295,7 @@ def test_status_tab_is_first_locked_and_checks_the_heartbeat(cfg):
     f = FakeSheets()
     rep = sheets_setup.build(cfg, f, "tracker", SA)
     assert rep["problems"] == [] and f.meta()["sheets"][0]["properties"]["title"] == "Status"
-    assert f.props["recalculationInterval"] == "MINUTE"
+    assert f.props["autoRecalc"] == "MINUTE"
     check = f.get_value("Status", "B2")
     assert check.startswith("=IF(B4=") and "3*B5" in check and "STALE" in check
     assert (f.get_value("Status", "A4"), f.get_value("Status", "A5")) == ("Last heartbeat (UTC)", "Poll interval (s)")

@@ -97,16 +97,16 @@ def build(cfg, client, which: str, service_account: str, spec=None) -> dict:
     (created, existing, deleted, problems). Sends at most one batchUpdate plus one values write."""
     spec = spec or sheets.load_spec(sheets.SPEC, project_values(cfg))
     editors = editors_for(cfg, service_account)
-    meta = client.meta("properties(title,timeZone,recalculationInterval),sheets(properties(sheetId,title,index),protectedRanges)")
+    meta = client.meta("properties(title,timeZone,autoRecalc),sheets(properties(sheetId,title,index),protectedRanges)")
     have = {s["properties"]["title"]: s["properties"] for s in meta.get("sheets", [])}
     ids = {p["sheetId"]: t for t, p in have.items()}
     want = expected_tabs(spec, which, editors)
     reqs, created = [], []
     if meta.get("properties", {}).get("timeZone") != TIME_ZONE:
         reqs.append({"updateSpreadsheetProperties": {"properties": {"timeZone": TIME_ZONE}, "fields": "timeZone"}})
-    if which == "tracker" and meta.get("properties", {}).get("recalculationInterval") != RECALC:
-        reqs.append({"updateSpreadsheetProperties": {"properties": {"recalculationInterval": RECALC},
-                                                     "fields": "recalculationInterval"}})
+    if which == "tracker" and meta.get("properties", {}).get("autoRecalc") != RECALC:
+        reqs.append({"updateSpreadsheetProperties": {"properties": {"autoRecalc": RECALC},
+                                                     "fields": "autoRecalc"}})
     for i, (title, (sid, builder, _)) in enumerate(want.items()):
         if title in have:
             continue
