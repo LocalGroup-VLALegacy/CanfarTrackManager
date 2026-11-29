@@ -40,12 +40,22 @@ def _d():
 
 
 @dc.dataclass
+class CodeCfg:
+    """Which code to run (trackmanager/code.py): a git URL resolved to a read-only snapshot, or a
+    local directory used as it is. None = the checkout this module was loaded from."""
+    repo: str | None = None
+    version: str = "latest"             # latest (the default branch) | a tag, branch or commit
+
+
+@dc.dataclass
 class ProjectCfg:
     name: str = ""
     vla_project_codes: list = dc.field(default_factory=list)
     root: str | None = None
     group: str | None = None            # operators' CADC group: read + inbox write (trackmanager/access.py)
     session_prefix: str = "tm"          # prefix of every session this project submits; keep unique per space
+    code: CodeCfg = dc.field(default_factory=CodeCfg)   # CanfarTrackManager version the controller runs
+    snapshots_dir: str = "code"         # where code snapshots are made (<dir>/<repo>/<sha12>/)
 
 
 @dc.dataclass
@@ -111,7 +121,8 @@ class PipelineCfg:
     image: str = ""
     script: str = "lband_pipeline/lband_reduction_pipeline.py"
     casa_passes: int = 2
-    repo: str | None = str(REPO.parent / "ReductionPipeline")   # ReductionPipeline checkout the worker runs
+    repo: str | None = str(REPO.parent / "ReductionPipeline")   # ReductionPipeline checkout (when code.repo is unset)
+    code: CodeCfg = dc.field(default_factory=CodeCfg)   # ReductionPipeline version; overrides `repo`
     source_configs: str | None = None   # master_config.cfg + calibrator/target cfgs -> VLA_PIPELINE_CONFIG_DIR
     casa_home: str | None = None        # CASA install: bin/casa runs the pipeline, bin/python3 runs QAPlotter
     qa_deps: str | None = None          # QAPlotter + deps for CASA's python (qa/install_qadeps.sh)
@@ -236,6 +247,7 @@ class ProjectConfig:
     # set by load(); not part of the YAML
     path: str | None = dc.field(default=None, repr=False)
     root: Path = dc.field(default=Path("."), repr=False)
+    pipeline_dir: Path | None = dc.field(default=None, repr=False)   # set by the controller (code.pick)
 
     # ---- derived values ----------------------------------------------------
     @property
@@ -253,6 +265,10 @@ class ProjectConfig:
     @property
     def science_dir(self) -> Path:
         return self.resolve(self.retention.science_dir)
+
+    @property
+    def snapshots_dir(self) -> Path:
+        return self.resolve(self.project.snapshots_dir)
 
     @property
     def sheets_key(self) -> Path | None:
@@ -299,8 +315,8 @@ class ProjectConfig:
             env.update(CASA_HOME=str(self.resolve(p.casa_home)),
                        CASA_WRAPPER=str(REPO / "casa" / "casa_with_limits.sh"),
                        QA_SCRIPT=str(REPO / "qa" / "run_qa.sh"), SDM_MODE=p.sdm_mode)
-            if p.repo:
-                env["PIPELINE"] = str(self.resolve(p.repo))
+            if self.pipeline_dir or p.repo:
+                env["PIPELINE"] = str(self.pipeline_dir or self.resolve(p.repo))
         if p.qa_deps:
             env["QA_DEPS"] = str(self.resolve(p.qa_deps))
         if p.source_configs:
@@ -350,6 +366,11 @@ class ProjectConfig:
         need(self.project.root or str(self.root) != ".", "project.root is required (or pass --root)")
         need(re.fullmatch(r"[A-Za-z0-9]+", self.project.session_prefix or ""),
              "project.session_prefix must be letters and digits")
+        for where, cc in (("project.code", self.project.code), ("pipeline.code", self.pipeline.code)):
+            need(isinstance(cc, CodeCfg) and (cc.repo is None or (isinstance(cc.repo, str) and cc.repo)),
+                 f"{where}.repo must be a git URL or a directory")
+            need(isinstance(cc, CodeCfg) and isinstance(cc.version, str) and re.fullmatch(r"[A-Za-z0-9._/-]+", cc.version or ""),
+                 f"{where}.version must be 'latest' or a tag, branch or commit")
         need(self.inputs.source in ("nrao_link", "arc_path"), "inputs.source must be nrao_link or arc_path")
         f = self.inputs.fetch
         need(isinstance(f.link_hosts, list) and f.link_hosts and all(isinstance(h, str) and h for h in f.link_hosts),
@@ -411,8 +432,12 @@ class ProjectConfig:
             if p.source_configs:
                 need(self.resolve(p.source_configs).is_dir(),
                      f"pipeline.source_configs {p.source_configs} is not a directory")
-            if p.casa_home and p.repo:
+            if p.casa_home and p.repo and not p.code.repo:
                 need(self.resolve(p.repo).is_dir(), f"pipeline.repo {p.repo} is not a directory")
+            from .code import is_remote
+            for where, cc in (("project.code", self.project.code), ("pipeline.code", p.code)):
+                if isinstance(cc, CodeCfg) and cc.repo and not is_remote(cc.repo):
+                    need(self.resolve(cc.repo).is_dir(), f"{where}.repo {cc.repo} is not a directory")
             if sh.enabled and sh.credentials:
                 from .gsheets import KeyFileError, check_key
                 try:
@@ -434,7 +459,7 @@ def _build(cls, data, where):
     if not isinstance(data, dict):
         raise ConfigError(f"{where or 'project'}: expected a mapping, got {type(data).__name__}")
     hints = _hints(cls)
-    hidden = ("path", "root") if cls is ProjectConfig else ()   # set by load(), not part of the YAML
+    hidden = ("path", "root", "pipeline_dir") if cls is ProjectConfig else ()   # set by load(), not part of the YAML
     known = [f.name for f in dc.fields(cls) if f.name not in hidden]
     unknown = sorted(set(data) - set(known))
     if unknown:

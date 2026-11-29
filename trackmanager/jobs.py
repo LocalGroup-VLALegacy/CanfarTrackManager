@@ -36,7 +36,7 @@ from .store import Root, parse_iso, read_jsonl, write_json
 
 COLUMNS = ("job_id", "name", "kind", "eb", "iteration", "attempt", "status", "outcome",
            "submitted", "started", "ended", "wall_h", "cores", "ram", "peak_rss_gb", "peak_disk_gb",
-           "exit_code", "platform_status", "verdict", "verdict_at", "promoted", "log_dir")
+           "exit_code", "platform_status", "verdict", "verdict_at", "promoted", "trackmanager_rev", "pipeline_rev", "log_dir")
 DONE_STATUSES = ("verified", "failed_verification")
 
 

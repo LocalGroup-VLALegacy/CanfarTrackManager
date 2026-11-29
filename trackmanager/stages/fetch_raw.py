@@ -66,7 +66,7 @@ def submit(ctl, st):
            "requested_at": iso(), "link": {key: (st.get("link") or {}).get(key) for key in ("host", "sha12", "rel")},
            "request": {"image": ctl.cfg.stage_image(), "cmd": sw.cmd, "args": args, "env": env,
                        "cores": None, "ram": None},
-           "ids": None, "last_status": None, "platform_saved": False}
+           "ids": None, "last_status": None, "platform_saved": False, "code": ctl.code_revs()}
     a = attempt_ref(ctl, st, k)
     st["stage_attempt"] = k
     if not create(a, att):

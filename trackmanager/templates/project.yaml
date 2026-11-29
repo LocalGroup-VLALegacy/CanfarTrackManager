@@ -9,6 +9,10 @@ project:
   root: /arc/projects/<space>/vla-calib/<project-name>   # the track database lives here
   group: <space>                            # operators' CADC group: read the root, act on the dashboard (access.py)
   session_prefix: tm                        # prefix of every session this project submits; unique per project space
+  code:                                     # CanfarTrackManager the controller and workers run (trackmanager/code.py)
+    repo: https://github.com/LocalGroup-VLALegacy/CanfarTrackManager.git   # a git URL, or a local checkout (development)
+    version: latest                         # latest (default branch) | a tag, branch or commit; re-read at each handoff
+  snapshots_dir: code                       # read-only code snapshots, <dir>/<repo>/<sha12>/
 
 inputs:
   source: arc_path                          # nrao_link | arc_path (SDM directory or NRAO tar)
@@ -35,7 +39,9 @@ pipeline:
   image: images.canfar.net/<harbor>/vla-calib:<tag>      # recorded in the job log
   script: lband_pipeline/lband_reduction_pipeline.py
   casa_passes: 2
-  repo: /arc/home/<user>/vla_processing/ReductionPipeline   # ReductionPipeline checkout
+  code:                                     # ReductionPipeline version (resolved when the controller starts)
+    repo: https://github.com/LocalGroup-VLALegacy/ReductionPipeline.git    # or a local checkout
+    version: latest
   source_configs: config/pipeline           # master_config.cfg + calibrator/target cfgs -> VLA_PIPELINE_CONFIG_DIR
   casa_home: /arc/home/<user>/casa-6.6.6-18-pipeline-2025.1.0.37-py3.10.el8   # bin/casa must exist
   qa_deps: /arc/projects/<space>/shared/qadeps/casa-6.6.6-18-py3.10          # qa/install_qadeps.sh

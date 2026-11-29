@@ -70,6 +70,7 @@ import time
 from pathlib import Path
 
 from . import access, archive
+from . import code as codever
 from . import config as projconfig
 from . import disk, inbox, links, qa, scheduler, sheets_bridge
 from . import jobs as joblog
@@ -136,6 +137,29 @@ class Controller:
         self.cycle_cache: dict = {}  # per-cycle values shared by handlers (reset in cycle())
         self.bridge = sheets_bridge.Bridge(self) if cfg.sheets.enabled else None
         self.access_status: dict | None = None
+        self.code: dict = {}  # {trackmanager, pipeline}: what this controller runs (prepare_code)
+
+    def prepare_code(self):
+        """Resolve the ReductionPipeline version (pipeline.code) once, at start: every attempt this
+        controller submits runs that snapshot. A successor resolves again, so `latest` moves on at a
+        handoff or relaunch, never under a running worker."""
+        try:
+            pdir = codever.pick(self.cfg, "pipeline", log=log)
+        except codever.CodeError as e:
+            sys.exit(f"pipeline code: {e}")
+        if self.cfg.pipeline.code.repo:
+            self.cfg.pipeline_dir = pdir
+        self.code = {"trackmanager": codever.describe(REPO)}
+        if pdir and pdir.is_dir():
+            self.code["pipeline"] = codever.describe(pdir)
+        log("code: " + "; ".join(f"{k} {v.get('describe') or (v.get('sha') or '?')[:12]}"
+                                 f"{' (dirty)' if v.get('dirty') else ''} at {v['path']}"
+                                 for k, v in self.code.items()))
+
+    def code_revs(self) -> dict:
+        """The commits, for job rows and attempt files."""
+        return {f"{k}_rev": (v.get("sha") or "")[:12] + ("-dirty" if v.get("dirty") else "")
+                for k, v in self.code.items() if v.get("sha")}
 
     # ---- database helpers ------------------------------------------------
     def event(self, eb, frm, to, reason, **extra):
@@ -146,6 +170,7 @@ class Controller:
         ids = att.get("ids") or []
         append_jsonl(self.r.jobs, {"ts": iso(), "eb": eb, "iteration": n, "attempt": k, "kind": "calibrate",
                                    "name": att["name"], "job_id": ids[0] if ids else None,
+                                   **(att.get("code") or {}),
                                    **({} if "log_dir" in fields else {"log_dir": str(self.r.logs(eb, n, k))}),
                                    **fields})
 
@@ -299,7 +324,8 @@ class Controller:
         dead = bool(lease) and not lease.get("released") and prev != self.me and self.stale(lease)
         write_json(self.r.lease, {"holder": self.me, "started": self.started, "heartbeat": iso(),
                                   "handoff_to": None, "released": False, "predecessor": prev,
-                                  "owner": self.owner, "config": self.config_path and str(self.config_path)})
+                                  "owner": self.owner, "config": self.config_path and str(self.config_path),
+                                  "code": self.code})
         time.sleep(2)
         if read_json(self.r.lease)["holder"] != self.me:
             sys.exit("lost a race for the lease; another controller took it")
@@ -308,7 +334,7 @@ class Controller:
         if dead:  # it never released the lease: it died or hung (stale heartbeat)
             self.job_self("lost", job_id=prev, ended=lease.get("heartbeat"),
                           detail=f"heartbeat stale; lease taken over by {self.me}")
-        self.job_self("Running", started=self.started)
+        self.job_self("Running", started=self.started, **self.code_revs())
 
     def job_self(self, status, job_id=None, **fields):
         """A controller's own row in the project job log, keyed by session id (jobs.job_key).
@@ -342,6 +368,7 @@ class Controller:
         write_json(self.r.heartbeat, {"holder": self.me, "ts": iso(), "cycle": self.cycle_n,
                                       "owner": self.owner, "poll_s": self.cfg.controller.poll_s,
                                       "config": self.config_path and str(self.config_path),
+                                      "code": self.code,
                                       **({"archive_alarm": alarm} if alarm else {}),
                                       **({"sheets_alarm": sheets_alarm} if sheets_alarm else {}),
                                       "host": socket.gethostname(), **cert_info()})
@@ -546,7 +573,7 @@ class Controller:
             return
         c = self.cfg.controller
         name = f"{self.prefix}{self.tag}-ctrl-{self.cycle_n}"
-        args = f"{REPO}/scripts/run_controller.sh {self.config_path} {self.r.path}"
+        args = f"{self.successor_code()}/scripts/run_controller.sh {self.config_path} {self.r.path}"
         try:
             env = {"TM_HANDOFF_FROM": self.me, "TM_BACKEND": self.backend_kind,
                    **{k: str(v) for k, v in self.cfg.controller.successor_env.items()}}
@@ -564,6 +591,20 @@ class Controller:
             lease.update(handoff_to=ids[0], handoff_at=iso())
             write_json(self.r.lease, lease)
             self.event("-", "lease", "handoff_requested", f"successor session {ids[0]} ({name})")
+
+
+def _successor_code(ctl):
+    """The CanfarTrackManager directory a successor runs: project.code as the config file says now
+    (so a new `version` or `latest` applies from the next handoff), else this controller's own."""
+    try:
+        fresh = projconfig.load(ctl.config_path, root=ctl.r.path, check_paths=False) if ctl.config_path else ctl.cfg
+        return codever.pick(fresh, "controller", log=log) or REPO
+    except (projconfig.ConfigError, codever.CodeError, OSError) as e:
+        log(f"successor code: {e}; the successor runs this controller's code ({REPO})")
+        return REPO
+
+
+Controller.successor_code = _successor_code
 
 
 def main(argv=None):
@@ -589,6 +630,7 @@ def main(argv=None):
     backend = make_backend(a.backend, root)
     ctl = Controller(cfg, root, backend, me, [e for e in a.lose_response.split(",") if e],
                      cfg.path, a.backend, new_owner=a.new_owner)
+    ctl.prepare_code()
     ctl.acquire_lease()
     ctl.event("-", "controller", "start", json.dumps(
         {"host": socket.gethostname(), "python": platform.python_version(), "backend": a.backend,

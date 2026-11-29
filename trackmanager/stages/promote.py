@@ -16,11 +16,12 @@ DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 def image_info(ctl, eb, n, k):
     """The image the approved run used: the configured name, plus a digest if the platform's
-    session record (saved when the attempt ended) carries one."""
+    session record (saved when the attempt ended) carries one, and the code revisions the
+    controller recorded at submit (trackmanager_rev, pipeline_rev)."""
     att = read_json(ctl.r.attempt(eb, n, k)) if k else None
     if not att:
         return {}
-    info = {"image": att.get("request", {}).get("image")}
+    info = {"image": att.get("request", {}).get("image"), **(att.get("code") or {})}
     saved = ctl.r.logs(eb, n, k) / "session_info.json"
     m = DIGEST.search(saved.read_text(errors="ignore")) if saved.exists() else None
     if m:

@@ -63,7 +63,7 @@ def submit(ctl, st):
     att = {"name": ctl.session_name(eb, None, k), "kind": "stage", "attempt": k, "requested_at": iso(),
            "request": {"image": ctl.cfg.stage_image(), "cmd": sw.cmd, "args": ctl.cfg.stage_worker_args(),
                        "env": env, "cores": None, "ram": None},
-           "ids": None, "last_status": None, "platform_saved": False}
+           "ids": None, "last_status": None, "platform_saved": False, "code": ctl.code_revs()}
     a = attempt_ref(ctl, st, k)
     st["stage_attempt"] = k
     if not create(a, att):
