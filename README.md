@@ -25,8 +25,10 @@ not written yet.
 | Retention: trim `work/` after each verified run, drop old splits on restart, PROMOTING moves splits to `science_dir` and deletes `raw/` (verified; a `raw/` that will not delete keeps the track in PROMOTING), `provenance.json` cites the raw manifest, image, CASA, pipeline and ReductionPipeline versions | Working on the fake backend; the real-track run is the M3 acceptance run |
 | QA for reviewers: every iteration in `qa.products_dir/<EB>/iter_<n>/`, group read for `qa.group`, QA home and per-track index pages, ARC files links, QAPlotter nav fix | Working on the fake backend; ARC serving checked by hand; reviewer-account check pending (`docs/qa_access.md`) |
 | Project job log (`jobs/jobs.csv`, `jobs.log`, `python -m trackmanager.jobs`) and track log (`state/tracks.csv`) | Working on the fake backend |
-| Disk gate (`disk.py`): `controller.quota_tb` minus a per-phase model of every track's footprint, `min_free_tb` kept free | Working (M3); real-scheduler check on the IC10 SDM |
+| Disk gate (`disk.py`): the space's CephFS quota (`quota_tb: auto`) or a configured one, times `quota_frac`, minus usage outside the project and a per-phase model of every track's footprint, `min_free_tb` kept free | Working (M3, real quota M7); real-scheduler check on the IC10 SDM |
 | NRAO ingest (M6, `docs/ingest.md`): `requested` action and stale-request alarm, link paste (dashboard or `python -m trackmanager.link`) kept in `secrets/links/`, `fetch_raw` (`stages/fetch_raw.py`, `fetch_worker.py`): resumable `wget -r --continue`, resumed automatically while attempts add bytes, then the staging checks; one link holding several EBs (one NRAO request) starts all of them, each session fetching only its own SDM, checked against the link's `SHA1SUMS` (`nrao_bundle.py`); `reopen` of a DONE track requests the data again | Done 2026-11-29: live on two 20A-346 EBs from one NRAO link (both downloaded and checked, one calibrated and passed to DONE; the other hit a ReductionPipeline NumPy 2 bug, since fixed). Download resume is tested with a fake NRAO server only; a link pasted by a second operator account is untested |
+| Code versions (M7, `code.py`): `project.code` / `pipeline.code` resolve a GitHub version (`latest`, tag, commit) to a read-only snapshot; commits recorded per attempt | Working on the fake backend |
+| Controller status in the tracker's `Status` tab (M7): heartbeat check that turns STALE by itself, alarms | Working on fake sheets |
 | `project.yaml` loader and the 10-stage state machine (`config.py`, `states.py`) | Working (M1); `DISCOVERED` has its handler (M2); `STAGING` has its handler (M3); `AWAITING_DATA` is driven by operator input (M6); no edge of the table is pending |
 | Dashboard (M5): panel app each member runs in their own notebook session (`notebooks/Dashboard.ipynb`), `status.html` written each cycle for viewers, two-tier group access (`access.py`), actions limited to what the controller will apply, owner-only controller relaunch | Done 2026-11-26 for the owner (live check passed); group ACLs and the second-account checks in `docs/dashboard.md` not yet run |
 
@@ -56,6 +58,7 @@ trackmanager/        Python package
   sheets_setup.py    build the managed tabs of both spreadsheets; protection drift check
   sheets_bridge.py   per-cycle Sheets bridge: rows, per-track flag sheets, sign-ups, verdicts -> inbox/
   sheet_context.py   one track's values for the sheets (and the metadata flag rows are checked against)
+  code.py            code versions: resolve a git version, read-only snapshots (python -m trackmanager.code)
   gsheets.py         Sheets API v4 client on google-auth (no gspread); fake_sheets.py for tests
   flagcmds.py        rebuild and check flag commands from a flag tab's raw columns
   templates/project.yaml          annotated starter config
@@ -70,11 +73,13 @@ scripts/             run_controller.sh, submit_controller.sh, pydeps.sh, probe.s
 examples/            project.yaml examples (fake backend, placeholder workers, queue test, IC10 calibrate, archive sync)
 tests/               state table, config, scheduler, archive, preflight, init tests; fake-backend fault-injection, stage and discovery tests; offline Sheets tests
 tests/fixtures/      recorded TAP result and old-sheet rows for 24B-224, a synthetic project, small pipeline cfgs
-docs/                submission scheme and attempt lifecycle diagrams; qa_access.md; sheets_setup.md (Google setup); dashboard.md; ingest.md (NRAO request, link, download)
+docs/                getting_started.md (a new project, step by step); submission scheme and attempt lifecycle diagrams; qa_access.md; sheets_setup.md (Google setup); dashboard.md; ingest.md (NRAO request, link, download)
 notebooks/           Dashboard.ipynb (outputs cleared before commit)
 ```
 
 ## Running
+
+A new project, from an empty space to a running controller: `docs/getting_started.md`.
 
 ```bash
 # tests (about 4 min; no CANFAR or Google access needed)
@@ -128,15 +133,16 @@ it failed in. Queued tracks show `queue_position` and `blocked_by` in `state/<EB
 |---|---|
 | `controller.max_workers` | live worker sessions per stage (`calibrate`, `stage`); re-read every cycle; `0` holds the stage, queued tracks go once it is raised |
 | `controller.max_sessions` | shared cap on live worker sessions across stages |
-| `controller.quota_tb`, `min_free_tb`, `pipeline.disk_factor` | the disk gate: the space's allocation (unset = no gate), the part of it kept free, and calibration's footprint as a multiple of the SDM (re-read every cycle) |
+| `controller.quota_tb`, `quota_frac`, `min_free_tb`, `pipeline.disk_factor` | the disk gate: the space's allocation (`auto` = its CephFS quota; unset = no gate), this project's share of it, the part kept free, and calibration's footprint as a multiple of the SDM (re-read every cycle) |
 | `inputs.arc_dir`, `pipeline.stage_worker` | where `stage_local` finds `<SDM>` or `<SDM>.tar` for archive tracks; its command, image and `size_tolerance` |
 | `controller.poll_s`, `grace_s`, `auto_retry`, `relaunch_after_d` | cycle time, how long a new attempt may be invisible, automatic retries, successor handoff (days) |
 | `review.enabled` | `true`: a verified iteration waits in `AWAITING_REVIEW` for a verdict |
+| `project.code`, `pipeline.code`, `project.snapshots_dir` | CanfarTrackManager and ReductionPipeline versions (`{repo, version}`; `latest` = the default branch), checked out read-only under `snapshots_dir` |
 | `pipeline.casa_home`, `qa_deps`, `source_configs`, `repo` | CASA install (the config check fails if `bin/casa` is missing), QAPlotter deps, per-project cfgs (`VLA_PIPELINE_CONFIG_DIR`), ReductionPipeline checkout; they become the worker's environment |
 | `pipeline.resources` | `default` and `by_config` (array config) cores and RAM |
 | `pipeline.worker`, `pipeline.env` | what a worker session runs; extra environment for every track |
 | `project.session_prefix` | session-name prefix (default `tm`); also marks this project's workers when counting slots |
-| `retention` | `trim_work`, `drop_prev_iter_work` (both default `true`), `keep_raw_after_done` (`false`), `science_dir` (default `<root>/science`) |
+| `retention` | `trim_work`, `drop_prev_iter_work` (both default `true`), `keep_raw_after_done` and `keep_calibrator_splits` (both `false`), `science_dir` (default `<root>/science`) |
 | `qa` | `products_dir` (default `<root>/products`), `group` (read-only reviewer group, see `docs/qa_access.md`), `url_base` (ARC files service) |
 | `project.vla_project_codes`, `inputs` | VLA project codes to sync; `source` (`nrao_link` or `arc_path`) and `eb_list` (`archive`, or `file:<csv>` as an allow-list) |
 | `archive` | `tap_url` (`https://…/tap`, or `file://<csv[.gz]>` for fixtures), `poll_h`, `bands_ghz`, `include_ebs` / `exclude_ebs` (SDM name or EB id), `min_duration_min`, `size_calibration`; `cones` is accepted but not used yet |
