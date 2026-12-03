@@ -1,9 +1,10 @@
 """The project's pipeline cfgs, read with ReductionPipeline's own readers (plan §3.7 preflight).
 
-`read_config_files.py` in the ReductionPipeline checkout (`pipeline.repo`) imports only the
-standard library, so it is loaded here by file path, without CASA and without putting the
-checkout on sys.path. It reads the folder named by VLA_PIPELINE_CONFIG_DIR, which is set to
-`pipeline.source_configs` for the duration of the call, exactly as the worker does.
+`read_config_files.py` in the ReductionPipeline checkout the workers run (`pipeline.code`, else
+`pipeline.repo`) imports only the standard library, so it is loaded here by file path, without
+CASA and without putting the checkout on sys.path. It reads the folder named by
+VLA_PIPELINE_CONFIG_DIR, which is set to `pipeline.source_configs` for the duration of the call,
+exactly as the worker does.
 """
 from __future__ import annotations
 
@@ -12,7 +13,10 @@ import contextlib
 import dataclasses as dc
 import importlib.util
 import os
+import sys
 from pathlib import Path
+
+from . import code as codever
 
 ENV = "VLA_PIPELINE_CONFIG_DIR"
 
@@ -51,9 +55,15 @@ def _env(value):
 
 
 def _module(cfg):
-    path = cfg.resolve(cfg.pipeline.repo) / "lband_pipeline" / "read_config_files.py"
+    try:   # the controller's snapshot; without one (`init`), resolve it as the controller would
+        repo = cfg.pipeline_dir or codever.pick(cfg, "pipeline", log=lambda m: print(m, file=sys.stderr))
+    except codever.CodeError as e:
+        raise CfgError(f"pipeline code: {e}") from e
+    if repo is None:
+        raise CfgError("no ReductionPipeline: set pipeline.code or pipeline.repo")
+    path = repo / "lband_pipeline" / "read_config_files.py"
     if not path.is_file():
-        raise CfgError(f"ReductionPipeline readers not found: {path} (pipeline.repo)")
+        raise CfgError(f"ReductionPipeline readers not found: {path} (pipeline.code, else pipeline.repo)")
     spec = importlib.util.spec_from_file_location("_tm_read_config_files", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)

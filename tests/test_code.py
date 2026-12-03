@@ -115,3 +115,56 @@ def test_attempts_freeze_the_pipeline_snapshot(remote, tmp_path):
     assert revs["pipeline_rev"] == sha1[:12] and revs["trackmanager_rev"]
     cfg.pipeline.casa_home = "/opt/casa"                 # only real workers get PIPELINE
     assert cfg.worker_env({})["PIPELINE"] == str(cfg.pipeline_dir)
+
+
+# ---- the cfg readers come from the same ReductionPipeline the workers run (trackmanager/cfgs.py) ----
+def add_readers(checkout, target):
+    """A stub lband_pipeline/read_config_files.py whose one target names the checkout it is in."""
+    d = checkout / "lband_pipeline"
+    d.mkdir(parents=True)
+    (d / "read_config_files.py").write_text(
+        f"def read_target_vsys_cfg(): return {{'{target}': 1.0}}\n"
+        "def read_targets_vrange_cfg(): return {}\n"
+        "def read_calibrator_absorption_cfg(): return {}\n"
+        "def get_config_dir(): return 'stub'\n")
+
+
+def reader_cfg(tmp_path, pipeline):
+    from trackmanager import config as projconfig
+    y = tmp_path / "p.yaml"
+    y.write_text(f"project: {{name: t, root: {tmp_path / 'root'}, snapshots_dir: {tmp_path / 'snaps'}}}\n"
+                 f"pipeline: {pipeline}\n")
+    return projconfig.load(y, check_paths=False)
+
+
+def test_cfgs_use_the_controllers_pipeline_dir(tmp_path):
+    from trackmanager import cfgs
+    add_readers(tmp_path / "chosen", "chosen")
+    add_readers(tmp_path / "other", "other")
+    cfg = reader_cfg(tmp_path, f"{{repo: {tmp_path / 'other'}}}")
+    cfg.pipeline_dir = tmp_path / "chosen"
+    assert list(cfgs.load(cfg).vsys) == ["chosen"]
+
+
+def test_cfgs_use_a_local_pipeline_code_checkout(tmp_path):
+    from trackmanager import cfgs
+    add_readers(tmp_path / "rp", "local")
+    cfg = reader_cfg(tmp_path, f"{{repo: {tmp_path / 'missing'}, code: {{repo: {tmp_path / 'rp'}}}}}")
+    assert list(cfgs.load(cfg).vsys) == ["local"]
+
+
+def test_cfgs_use_the_pipeline_snapshot(remote, tmp_path):
+    """Remote pipeline.code, with and without a controller having resolved it (`init` has not)."""
+    from trackmanager import cfgs
+    from trackmanager.controller import Controller
+    url, _, _, work, bare = remote
+    add_readers(work, "snapshot")
+    git("add", ".", cwd=work)
+    git("commit", "-qm", "readers", cwd=work)
+    git("push", "-q", str(bare), "main", cwd=work)
+    pipeline = f"{{repo: {tmp_path / 'missing'}, code: {{repo: '{url}'}}}}"
+    cfg = reader_cfg(tmp_path, pipeline)
+    assert list(cfgs.load(cfg).vsys) == ["snapshot"]
+    cfg = reader_cfg(tmp_path, pipeline)
+    Controller(cfg, cfg.root, backend=None, me="t").prepare_code()
+    assert list(cfgs.load(cfg).vsys) == ["snapshot"]
