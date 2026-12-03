@@ -75,9 +75,11 @@ def make(cls, **kw):
     return cls(**{k: v for k, v in kw.items() if k in cls.param})
 
 
-def tip(text: str):
-    """A (?) icon that shows `text` on hover."""
-    if hasattr(pn.widgets, "TooltipIcon"):
+def tip(text: str, redrawn: bool = False):
+    """A (?) that shows `text` on hover. Pass `redrawn` for anything created after the page has loaded:
+    TooltipIcon puts a DOM element in a synced property when it is drawn, which then fails to serialize
+    ("HTMLDivElement is not serializable") and stops every later click from reaching Python."""
+    if hasattr(pn.widgets, "TooltipIcon") and not redrawn:
         return pn.widgets.TooltipIcon(value=text, align="center", margin=(0, 4))
     return pn.pane.HTML(f"<span title='{html.escape(text, quote=True)}' style='cursor:help'>(?)</span>",
                         align="center")
@@ -237,7 +239,8 @@ class Dashboard:
         self.relaunch_btn.visible = self.relaunch_tip.visible = can_relaunch and not submitted
         self.alarm_box.objects = [pn.Row(pn.pane.Alert(f"**{a['kind']}**: {html.escape(a['message'])}",
                                                        alert_type=LEVEL_ALERT[a["level"]], sizing_mode="stretch_width"),
-                                         tip(H.ALARMS.get(a["kind"], H.PARTS["alarms"])), sizing_mode="stretch_width")
+                                         tip(H.ALARMS.get(a["kind"], H.PARTS["alarms"]), redrawn=True),
+                                         sizing_mode="stretch_width")
                                   for a in v.alarms()] or [pn.pane.Markdown("No alarms.", margin=(0, 0, 0, 10))]
         if not c["running"] and not c["can_relaunch"] and c["owner"] and c["owner"] != v.user:
             self.alarm_box.objects = self.alarm_box.objects + [pn.pane.Alert(

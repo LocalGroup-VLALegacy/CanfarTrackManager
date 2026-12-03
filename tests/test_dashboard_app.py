@@ -257,6 +257,21 @@ def test_one_link_for_several_ebs_from_the_overview(tmp_path, monkeypatch):
     assert len(d.written) == n + 1 and "could not be read from here" in d.link_msg.object
 
 
+def test_refresh_draws_no_new_tooltip_icons(tmp_path):
+    """Panel's TooltipIcon puts a DOM element in a synced property when it is drawn. Drawn after the page
+    has loaded, that cannot be serialized, and no later click or menu choice reaches Python."""
+    from trackmanager.dashboard.app import Dashboard
+    if not hasattr(pn.widgets, "TooltipIcon"):
+        pytest.skip("this panel has no TooltipIcon")
+    r = make_root(tmp_path, ebs=EBS, hb_age_s=5000)  # a stale heartbeat: at least one alarm, with its (?)
+    d = Dashboard(r.path, refresh_s=0)
+    icons = {id(i) for i in d.layout.select(pn.widgets.TooltipIcon)}
+    assert icons and "heartbeat" in texts(d.alarm_box)
+    d.refresh()
+    assert {id(i) for i in d.layout.select(pn.widgets.TooltipIcon)} <= icons
+    assert "(?)" in texts(d.alarm_box)  # the alarms keep their help, as plain HTML
+
+
 def test_the_refresh_timer_runs_in_the_browser(tmp_path):
     """The periodic refresh is a browser-side Ticker whose ticks reach Python like a click: a kernel-side
     periodic callback (pn.state.add_periodic_callback) stalls the page's widgets in a notebook."""
