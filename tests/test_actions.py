@@ -84,6 +84,23 @@ def test_write_decision_never_overwrites_and_validates(ctl):
         inbox.write_decision(ctl.r, "eb1", "explode")
     with pytest.raises(ValueError):
         inbox.write_decision(ctl.r, "eb1", "hold", inputs={"manual_flagging.txt": "x"})
+    with pytest.raises(ValueError, match="ea07 both avoided and kept"):
+        inbox.write_decision(ctl.r, "eb1", "restart", inputs={"refant_ignore.txt": "ea26,ea07\n",
+                                                              "refant_keep.txt": "ea07,ea05\n"})
+
+
+def test_decide_refant_keep(ctl, capsys):
+    from trackmanager import decide
+    root = str(ctl.r.path)
+    for action, extra, msg in (("restart", ["--refant-keep", "ea7"], "must look like"),
+                               ("restart", ["--refant-keep", "ea07", "--refant-ignore", "ea07"], "both avoided and kept"),
+                               ("hold", ["--refant-keep", "ea07"], "go with --action restart")):
+        with pytest.raises(SystemExit):
+            decide.main(["--root", root, "--eb", "eb1", "--action", action, *extra])
+        assert msg in capsys.readouterr().err
+    decide.main(["--root", root, "--eb", "eb1", "--action", "restart", "--refant-keep", "ea07,ea05"])
+    sent = [read_json(p) for p in ctl.r.inbox.glob("*.json")]
+    assert [d["inputs"] for d in sent] == [{"refant_keep.txt": "ea07,ea05\n"}]
 
 
 def test_actor_is_the_file_owner_when_another_account_wrote_it(ctl, monkeypatch):

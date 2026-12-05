@@ -159,7 +159,7 @@ def test_build_tracker_headers_hidden_url_columns_and_formulas(cfg):
     # project values: brackets stripped from email_prefix, QA home from products_dir
     subj = next(c for c in t["columns"] if c["name"] == "Email Subject")["formula"]
     assert '"[VVINGS-QA] QA ready for "' in subj
-    assert spec["tracker"]["tabs"][0]["columns"][-3]["header_link"] == \
+    assert next(c for c in spec["tracker"]["tabs"][0]["columns"] if c["name"] == "QA link")["header_link"] == \
         "https://ws-uv.canfar.net/arc/files/projects/VVINGS/calibrated/products/index.html"
 
 
@@ -348,3 +348,47 @@ def test_init_creates_the_template_workbook_once_when_flagbook_id_is_unset(tmp_p
     assert not book.sheet("TEMPLATE")["properties"].get("hidden")
     lines, code = init.sheets_step(cfg, root, make_client=client, drive=drive)       # rerun: found, not made again
     assert len(drive.files) == 1 and any(f"template workbook {fid}: found" in ln for ln in lines)
+
+
+def test_template_gets_header_cells_added_to_the_spec(cfg):
+    """A TEMPLATE built before the keep-refant cell (Q1): init --sheets writes its label, once."""
+    f = FakeSheets()
+    sheets_setup.build(cfg, f, "flagbook", SA)
+    f.set_value("TEMPLATE", "P1", None)
+    f.set_value("TEMPLATE", "D7", True)
+    rep = sheets_setup.build(cfg, f, "flagbook", SA)
+    assert rep["repaired"] == ["header cells P1 written"] and rep["problems"] == []
+    assert f.get_value("TEMPLATE", "P1").startswith("Keep as refant?") and f.get_value("TEMPLATE", "D7") is True
+    assert sheets_setup.build(cfg, f, "flagbook", SA)["repaired"] == []
+
+
+def old_track_summary(f, spec):
+    """Make Track Summary look as it was built before its last column existed (2026-12-05: Keep
+    as refant), with a row of controller values and conditional formats already in place."""
+    sh = f.sheet("Track Summary")
+    n = len(sheets.tab(spec, "Track Summary")["columns"]) - 1
+    sh["properties"]["gridProperties"]["columnCount"] = n
+    for key in [k for k in sh["cells"] if k[1] >= n]:
+        del sh["cells"][key]
+    return sh, n
+
+
+def test_tracker_column_added_at_the_end_is_appended_in_place(cfg):
+    f = FakeSheets()
+    sheets_setup.build(cfg, f, "tracker", SA)
+    spec = sheets.load_spec(sheets.SPEC, sheets_setup.project_values(cfg))
+    sh, n = old_track_summary(f, spec)
+    for a1, v in (("A2", "42455346"), ("C2", "trk-a"), ("X2", "Reviewer A"), ("AD2", '=HYPERLINK("x", "flags")')):
+        f.set_value("Track Summary", a1, v)
+    f.set_value("QA Sign-up", "D2", "Reviewer A")
+    before = {k: v for k, v in sh["cells"].items()}
+    prot = [dict(p) for p in sh["protectedRanges"]]
+    assert "header row differs" in sheets_setup.header_drift(spec, f, ["Track Summary"])[0]
+    rep = sheets_setup.build(cfg, f, "tracker", SA)
+    assert rep["repaired"] == ["Track Summary: column(s) Keep as refant appended"] and rep["problems"] == []
+    sh = f.sheet("Track Summary")
+    assert sh["properties"]["gridProperties"]["columnCount"] == n + 1
+    assert f.get_value("Track Summary", f"{sheets.col_letter(n)}1") == "Keep as refant"
+    assert {k: v for k, v in sh["cells"].items() if k[1] < n} == before      # nothing else changed
+    assert sh["protectedRanges"] == prot and f.get_value("QA Sign-up", "D2") == "Reviewer A"
+    assert sheets_setup.build(cfg, f, "tracker", SA)["repaired"] == []

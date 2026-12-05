@@ -53,6 +53,7 @@ BOOK_STAGES = (S.CALIBRATING, S.AWAITING_REVIEW, S.PROMOTING)   # a track gets i
 READ_STAGES = (S.CALIBRATING, S.AWAITING_REVIEW)                # ... which is read while in these
 DONE_STAGES = (S.DONE, S.SKIPPED, S.NEEDS_MANUAL)               # ... and saved to CSV after these
 ALARM_AFTER = 3
+UPGRADES_PER_CYCLE = 10                                         # older track tabs brought to the spec's layout
 REFANT_RE = re.compile(r"^ea\d\d(,ea\d\d)*$")
 FAKE_SA = "fake-controller@example.iam.gserviceaccount.com"
 
@@ -88,6 +89,7 @@ class Bridge:
         self.sa = None
         self.started = False
         self.status_tab = None   # the tracker's Status tab name, once _start found it
+        self.short_tabs: dict = {}  # tracker tab -> spec columns it lacks (not written until init --sheets)
         self.cycles = 0
         self.read = None                 # this cycle's ingest read ({"signup": grid, "tabs": {eb: grid}})
         self.clear_m1: dict = {}         # eb -> M1 value to clear (if still there)
@@ -179,6 +181,16 @@ class Bridge:
                                       "python -m trackmanager.init --project <project.yaml> --sheets")
         # The flags folder is not read here: under drive.file it cannot be (init --sheets checks it
         # by writing). A folder that is not writable shows as a failed sheet creation and the alarm.
+        # A tracker tab built before columns were appended to the spec: those columns are not written
+        # (writing past the tab's last column fails) until init --sheets appends them.
+        self.short_tabs = {}
+        for tname, hdr in sheets_setup.tracker_headers(self.spec, self.tracker,
+                                                       [t["name"] for t in self.spec["tracker"]["tabs"]]).items():
+            want = [c["name"] for c in sheets.tab(self.spec, tname)["columns"]]
+            if hdr[:len(want)] != want and want[:len(hdr)] == hdr[:len(want)]:
+                self.short_tabs[tname] = want[len(hdr):]
+                log(f"tracker tab {tname} has no column(s) {', '.join(want[len(hdr):])}: not written until "
+                    "init --sheets appends them")
         self.template_gid = ftitles[self.fb["template_tab"]]["sheetId"]
         self.readme_gid = ftitles["README"]["sheetId"]
         if not any(self.state["rows"].values()):
@@ -300,14 +312,29 @@ class Bridge:
         return [{n: _cell(grid, r, L) for n, L in zip(names, letters_)}
                 for r in range(self.tb["first_row"], self.tb["last_row"] + 1)]
 
-    def _refant(self, grid, arch) -> tuple[str, str]:
-        """(avoid-refant list, problem) from O1."""
-        refant = re.sub(r"\s+", "", _cell(grid, 1, "O"))
-        if refant and not REFANT_RE.match(refant):
-            return "", f"avoid-refant {refant!r}: use ea26 or ea26,ea10"
-        if refant and arch.get("antennas") and (bad := sorted(set(refant.split(",")) - set(arch["antennas"]))):
-            return "", f"avoid-refant {bad} not in this track"
-        return refant, ""
+    def _refant(self, grid, arch) -> tuple[dict, str]:
+        """({input file: list} for the avoid-refant (O1) and keep-refant (Q1) cells that are set,
+        problem). A tab built before Q1 existed reads it as empty."""
+        out, probs = {}, []
+        for col, what, name in (("O", "avoid-refant", "refant_ignore.txt"), ("Q", "keep-refant", "refant_keep.txt")):
+            v = re.sub(r"\s+", "", _cell(grid, 1, col))
+            if not v:
+                continue
+            if not REFANT_RE.match(v):
+                probs.append(f"{what} {v!r}: use ea26 or ea26,ea10")
+            elif arch.get("antennas") and (bad := sorted(set(v.split(",")) - set(arch["antennas"]))):
+                probs.append(f"{what} {bad} not in this track")
+            else:
+                out[name] = v
+        if not probs and len(out) == 2 and (both := sorted(set(out["refant_ignore.txt"].split(","))
+                                                           & set(out["refant_keep.txt"].split(",")))):
+            probs.append(f"{','.join(both)} both avoided (O1) and kept (Q1) as refant")
+        return ({}, "; ".join(probs)) if probs else (out, "")
+
+    @staticmethod
+    def _refant_text(refant: dict) -> str:
+        return "".join(f"; {verb} {refant[name]} as refant" for verb, name in
+                       (("avoiding", "refant_ignore.txt"), ("using only", "refant_keep.txt")) if name in refant)
 
     def _verdict(self, eb, grid):
         raw = _cell(grid, 1, "M")
@@ -347,8 +374,7 @@ class Bridge:
                                           + ". Fix them; the verdict is read again next cycle.")
                 return
             inputs["manual_flagging.txt"] = flagcmds.flag_file(arch["sdm"], arch["config"], cmds)
-            if refant:
-                inputs["refant_ignore.txt"] = refant + "\n"
+            inputs.update({name: v + "\n" for name, v in refant.items()})
             applied = [self.tb["first_row"] + i for i, row in enumerate(rows) if flagcmds._truthy(row.get("Apply Row"))]
         self.state["checks"][eb] = {}
         su = self.state["signups"].get(eb) or {}
@@ -367,7 +393,7 @@ class Bridge:
         """Called by calibrate.submit before the first attempt of an iteration whose inputs were not
         frozen by a RESTART: iteration 1 (the project TEMPLATE's defaults plus anything added since)
         or the run after a reopen (the rows the track ended with, plus edits). Freezes the sheet's
-        ticked rows and avoid-refant cell into iter_<n>/inputs/. Returns None once frozen, or why the
+        ticked rows and refant cells into iter_<n>/inputs/. Returns None once frozen, or why the
         submission waits: a new sheet is made at the end of the cycle the track is queued in, and
         read at the start of the next. Ticked rows that fail the checks for this track are left out
         (shown in Check), not blocking: a project-wide default may not apply to every track."""
@@ -389,8 +415,7 @@ class Bridge:
         used = [first + i for i, row in enumerate(rows) if flagcmds._truthy(row.get("Apply Row")) and first + i not in bad]
         refant, why = self._refant(grid, arch)
         files = {"manual_flagging.txt": flagcmds.flag_file(arch["sdm"], arch["config"], cmds)}
-        if refant:
-            files["refant_ignore.txt"] = refant + "\n"
+        files.update({name: v + "\n" for name, v in refant.items()})
         d = self.r.inputs(eb, n)
         d.mkdir(parents=True, exist_ok=True)
         for name, text in files.items():
@@ -404,7 +429,7 @@ class Bridge:
         self.state["stamps"][eb] = {str(r): n for r in used}
         text = (f"iteration {n} started with {len(cmds)} ticked flag row(s)"
                 + (f"; {len(bad)} ticked row(s) left out, see the Check column" if bad else "")
-                + (f"; avoiding {refant} as refant" if refant else "") + (f"; {why} (ignored)" if why else ""))
+                + self._refant_text(refant) + (f"; {why} (ignored)" if why else ""))
         self.state["acks"][eb] = text.replace(" started ", f" started {now_sheet()} UTC ", 1)
         self.ctl.event(eb, st["stage"], st["stage"], f"{text} (frozen in iter_{n}/inputs/)")
         self._save()
@@ -417,6 +442,7 @@ class Bridge:
             self._start()
             self._acknowledge()
             self._books(states)
+            self._upgrade_tabs()
             self._write(states)
             self._exports(states)              # after the write: the CSV holds the final verdict status
             if self.cycles == 1 or self.cycles % self.cfg.sheets.protection_check_cycles == 0:
@@ -506,7 +532,8 @@ class Bridge:
             return
         f = self.drive.create_spreadsheet(self._book_name(title), props)
         sid = f["id"]
-        self.state["tabs"][eb] = {"spreadsheet_id": sid, "title": title, "created": iso(), "gid": None}
+        self.state["tabs"][eb] = {"spreadsheet_id": sid, "title": title, "created": iso(), "gid": None,
+                                  "layout": self.fb.get("layout", 1)}
         self._save()                            # recorded before anything else, so it is never made twice
         client = self.book(eb)
         tab = self.flagbook.copy_sheet_to(self.template_gid, sid)
@@ -526,6 +553,32 @@ class Bridge:
         self.state["tabs"][eb]["gid"] = tab["sheetId"]
         self.ctl.event(eb, st["stage"], st["stage"], f"flag sheet {self._book_name(title)!r} created")
         self._save()
+
+    def _upgrade_tabs(self):
+        """Track tabs made under an older flagbook `layout` (e.g. before the keep-refant cell Q1): write
+        the header cells the spec has gained, their validation, and the tab protection with the
+        current editable ranges. Reviewer input and flag rows are left alone. Once per tab, a few per
+        cycle; until then the bridge reads a missing cell as empty."""
+        want, done = self.fb.get("layout", 1), 0
+        for eb, t in self.state["tabs"].items():
+            if done >= UPGRADES_PER_CYCLE:
+                break
+            if t.get("layout", 1) >= want or t.get("gid") is None or t.get("missing"):
+                continue
+            client = self.book(eb)
+            meta = client.meta("sheets(properties(sheetId,title),protectedRanges(protectedRangeId,range))")
+            sh = next((s for s in meta["sheets"] if s["properties"]["sheetId"] == t["gid"]), None)
+            if sh is None:
+                continue                         # the protection check reports the missing tab
+            grid = client.values_get([f"{gsheets.a1(t['title'])}!A1:T3"])[0]
+            ids = [p["protectedRangeId"] for p in sh.get("protectedRanges", [])]
+            client.batch_update([*sheets.flag_header_requests(self.spec, t["gid"], grid),
+                                 *sheets.flag_tab_protection_requests(self.spec, t["gid"], t["title"], ids,
+                                                                      self.editors)])
+            t["layout"] = want
+            done += 1
+            self._save()
+            log(f"sheets: flag tab {t['title']!r} upgraded to layout {want}")
 
     def _export(self, eb):
         tab = self.state["tabs"][eb]
@@ -575,6 +628,8 @@ class Bridge:
                 lm = sheets.letters(t["columns"])
                 plain = {c["name"] for c in t["columns"] if c["source"] != "formula" and not c.get("link_text")}
                 for name, v in sheets.tracker_row(t, ctx, row, existing={}).items():
+                    if name in self.short_tabs.get(t["name"], ()):
+                        continue
                     want["T"][f"{t['name']}|{lm[name]}{row}"] = self._text(v) if name in plain else v
             if not ok:
                 continue
@@ -629,8 +684,10 @@ class Bridge:
             [f"{gsheets.a1(tmpl)}!A1:T{self.tb['last_row']}"])[0])
         if typed:
             probs.append(f"flagbook/{tmpl}: has input in {', '.join(typed[:6])}{' ...' if len(typed) > 6 else ''}"
-                         " (verdict, avoid-refant or bridge cells); it is never read or copied to a track's sheet. "
+                         " (verdict, refant or bridge cells); it is never read or copied to a track's sheet. "
                          "Run init --sheets with the controller stopped to clear it")
+        probs += [f"tracker/{n}: no column(s) {', '.join(c)}; with the controller stopped, run init --sheets "
+                  "to append them" for n, c in self.short_tabs.items()]
         for eb in self.watched(states):      # the sheets reviewers are working in now
             t = self.state["tabs"][eb]
             meta = self.book(eb).meta(fields)

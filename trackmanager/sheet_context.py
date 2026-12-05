@@ -98,7 +98,9 @@ def track_context(r, cfg, st, jobs: dict, bridge: dict, spec: dict | None = None
     eb, n = st["eb"], st.get("iteration", 1)
     job = latest_job(jobs, eb)
     man = read_json(r.manifest(eb)) or {}
-    refant = r.inputs(eb, n) / "refant_ignore.txt"
+    def inp(name):
+        p = r.inputs(eb, n) / name
+        return p.read_text().strip() if p.exists() else ""
     hist = cfg.products_dir / eb / "index.html"
     signup = bridge.get("signup") or {}
     return {
@@ -109,7 +111,7 @@ def track_context(r, cfg, st, jobs: dict, bridge: dict, spec: dict | None = None
         "run": {"sdm_gb": round(man["bytes"] / 1e9, 2) if man.get("bytes") else None},
         "review": {"reviewer": signup.get("reviewer", ""), "signed_up": signup.get("signed_up", ""),
                    "verdict": last_verdict(r, st),
-                   "refant_ignore": refant.read_text().strip() if refant.exists() else "",
+                   "refant_ignore": inp("refant_ignore.txt"), "refant_keep": inp("refant_keep.txt"),
                    "ack": bridge.get("ack", ""), "completed": "COMPLETED" if st["stage"] == "DONE" else ""},
         "links": {"qa": st.get("qa_url") or "",
                   "qa_track": (qa.url_for(cfg.qa.url_base, hist) or "") if hist.exists() else "",

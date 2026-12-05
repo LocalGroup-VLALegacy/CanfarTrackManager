@@ -185,6 +185,11 @@ class FakeSheets:
                         else:                      # a field mask without a value clears the cell
                             sh["cells"].pop((r0 + i, c0 + j), None)
             return {}
+        if kind == "appendDimension":
+            gp = self.sheet(sheet_id=body["sheetId"])["properties"]["gridProperties"]
+            key = "columnCount" if body["dimension"] == "COLUMNS" else "rowCount"
+            gp[key] = gp.get(key, 26 if key == "columnCount" else 1000) + body["length"]
+            return {}
         if kind == "addProtectedRange":
             pr = copy.deepcopy(body["protectedRange"])
             pr["protectedRangeId"] = self._pr_id()

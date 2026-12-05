@@ -97,7 +97,8 @@ def build(cfg, client, which: str, service_account: str, spec=None) -> dict:
     (created, existing, deleted, problems). Sends at most one batchUpdate plus one values write."""
     spec = spec or sheets.load_spec(sheets.SPEC, project_values(cfg))
     editors = editors_for(cfg, service_account)
-    meta = client.meta("properties(title,timeZone,autoRecalc),sheets(properties(sheetId,title,index),protectedRanges)")
+    meta = client.meta("properties(title,timeZone,autoRecalc),"
+                       "sheets(properties(sheetId,title,index,gridProperties),protectedRanges)")
     have = {s["properties"]["title"]: s["properties"] for s in meta.get("sheets", [])}
     ids = {p["sheetId"]: t for t, p in have.items()}
     want = expected_tabs(spec, which, editors)
@@ -116,6 +117,13 @@ def build(cfg, client, which: str, service_account: str, spec=None) -> dict:
         reqs += builder(sid)
         created.append(title)
     repaired = []
+    if which == "tracker":                 # columns added at the end of the spec: append them in place
+        for title, n in appended_columns(spec, client, [t for t in want if t in have]).items():
+            p = have[title]
+            reqs += sheets.tracker_append_requests(spec, title, p["sheetId"], n,
+                                                   p.get("gridProperties", {}).get("columnCount", 26))
+            added = [c["name"] for c in sheets.tab(spec, title)["columns"][n:]]
+            repaired.append(f"{title}: column(s) {', '.join(added)} appended")
     tmpl = spec["flagbook"]["template_tab"]
     if which == "flagbook" and tmpl in have and tmpl not in created:
         repaired, fix = _repair_template(spec, client, meta, editors)
@@ -137,28 +145,50 @@ def build(cfg, client, which: str, service_account: str, spec=None) -> dict:
             "editors": editors, "problems": problems}
 
 
+def tracker_headers(spec, client, titles: list[str]) -> dict:
+    """Tracker tab name -> its header row as the sheet has it."""
+    tabs = [t for t in spec["tracker"]["tabs"] if t["name"] in titles]
+    if not tabs:
+        return {}
+    got = client.values_get([gsheets.a1(t["name"], f"{t['header_row']}:{t['header_row']}") for t in tabs])
+    return {t["name"]: [str(v) for v in (rows[0] if rows else [])] for t, rows in zip(tabs, got)}
+
+
+def appended_columns(spec, client, titles: list[str]) -> dict:
+    """Tracker tabs whose header is the spec's columns minus some at the end, none of them a reviewer
+    column (that would need a new protection): name -> number of columns the tab has. Values in its
+    existing columns stay where they are, so these columns can be appended in place."""
+    out = {}
+    for name, have in tracker_headers(spec, client, titles).items():
+        t = sheets.tab(spec, name)
+        want = [c["name"] for c in t["columns"]]
+        have = have[:len(want)]
+        if 0 < len(have) < len(want) and have == want[:len(have)] \
+                and not set(want[len(have):]) & set(t["protection"]["editable_columns"]):
+            out[name] = len(have)
+    return out
+
+
 def header_drift(spec, client, titles: list[str]) -> list[str]:
     """Existing tracker tabs whose header row is not the spec's columns, in order. The bridge
     writes by column position, so such a tab would get values in the wrong columns."""
-    tabs = [t for t in spec["tracker"]["tabs"] if t["name"] in titles]
-    if not tabs:
-        return []
-    got = client.values_get([gsheets.a1(t["name"], f"{t['header_row']}:{t['header_row']}") for t in tabs])
     probs = []
-    for t, rows in zip(tabs, got):
-        want = [c["name"] for c in t["columns"]]
-        have = (rows[0] if rows else [])[:len(want)]
-        if have != want:
-            probs.append(f"tracker/{t['name']}: header row differs from the spec (columns added or reordered). "
-                         f"With the controller stopped, delete the tab and rerun init --sheets; the controller "
-                         f"writes its rows again, but reviewer sign-ups typed into it are lost")
+    for name, have in tracker_headers(spec, client, titles).items():
+        want = [c["name"] for c in sheets.tab(spec, name)["columns"]]
+        if have[:len(want)] != want:
+            probs.append(f"tracker/{name}: header row differs from the spec (columns reordered, renamed or "
+                         f"removed; columns added at the end are appended by init --sheets). With the controller "
+                         f"stopped, delete the tab, delete <root>/sheets/mirror.json (else the controller does "
+                         f"not write unchanged cells again) and rerun init --sheets; reviewer input typed into "
+                         f"the tab is lost")
     return probs
 
 
 def _repair_template(spec, client, meta, editors):
-    """An existing TEMPLATE that is hidden (the M4 layout), not locked to the editors, or has a
-    verdict, avoid-refant, Added in iter or Check typed into it: the requests that show it, lock it
-    to the editors and clear those cells. Its flag rows (the project's defaults) are kept."""
+    """An existing TEMPLATE that is hidden (the M4 layout), not locked to the editors, lacks a header
+    cell the spec has since gained, or has a verdict, refant list, Added in iter or Check typed into
+    it: the requests that show it, lock it to the editors, write the header cells and clear those
+    cells. Its flag rows (the project's defaults) are kept."""
     title = spec["flagbook"]["template_tab"]
     sh = next(s for s in meta["sheets"] if s["properties"]["title"] == title)
     sid = sh["properties"]["sheetId"]
@@ -174,7 +204,12 @@ def _repair_template(spec, client, meta, editors):
         reqs.append({"updateSheetProperties": {"properties": {"sheetId": sid, "hidden": False}, "fields": "hidden"}})
         done.append("shown")
     last = spec["flagbook"]["table"]["last_row"]
-    typed = sheets.template_input(spec, client.values_get([f"'{title}'!A1:T{last}"])[0])
+    grid = client.values_get([f"'{title}'!A1:T{last}"])[0]
+    labels = [h["label"] for h in spec["flagbook"]["header_cells"] if "label" in h and sheets.label_differs(grid, h)]
+    if labels:                            # a header cell added to the spec since it was built (e.g. Q1)
+        reqs += sheets.flag_header_requests(spec, sid, grid)
+        done.append(f"header cells {', '.join(labels)} written")
+    typed = sheets.template_input(spec, grid)
     if typed:
         reqs += sheets.flag_clear_requests(spec, sid)
         done.append(f"cleared {', '.join(typed[:8])}" + (" ..." if len(typed) > 8 else "")

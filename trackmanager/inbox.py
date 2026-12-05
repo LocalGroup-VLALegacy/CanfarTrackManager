@@ -25,6 +25,9 @@ def write_decision(root, eb: str, action: str, by: str | None = None, iteration:
         raise ValueError(f"unknown action {action!r} (one of {', '.join(states.ACTIONS)})")
     if inputs and action != "restart":
         raise ValueError("flag and refant inputs go with action restart")
+    lists = [set(re.split(r"[\s,]+", (inputs or {}).get(f, ""))) - {""} for f in ("refant_ignore.txt", "refant_keep.txt")]
+    if both := sorted(lists[0] & lists[1]):
+        raise ValueError(f"{','.join(both)} both avoided and kept as refant")
     r = root if isinstance(root, Root) else Root(Path(root))
     d = {"eb": eb, "action": action, "by": by or os.environ.get("skaha_username") or getpass.getuser(),
          "ts": iso()}

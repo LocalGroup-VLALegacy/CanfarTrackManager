@@ -301,9 +301,9 @@ def _width(sheet_id, idx: int, px: int) -> dict:
 
 
 def _stage_rules(spec, sheet_id, stage_letter: str, ncols: int, first_row: int,
-                 detail_letter: str | None = None) -> list[dict]:
-    """Row colours by Stage. With a Detail column, a first rule (it wins over the row colours)
-    paints the Stage cell in hold_color when Detail starts with "HOLD:"."""
+                 detail_letter: str | None = None, col0: int = 0) -> list[dict]:
+    """Row colours by Stage, over columns col0..ncols-1. With a Detail column, a first rule (it wins
+    over the row colours) paints the Stage cell in hold_color when Detail starts with "HOLD:"."""
     reqs = []
     if detail_letter and spec.get("hold_color"):
         sc = col_index(stage_letter)
@@ -316,7 +316,7 @@ def _stage_rules(spec, sheet_id, stage_letter: str, ncols: int, first_row: int,
     for i, (stage, color) in enumerate(spec["stage_colors"].items(), start=len(reqs)):
         reqs.append({"addConditionalFormatRule": {"index": i, "rule": {
             "ranges": [{"sheetId": sheet_id, "startRowIndex": first_row - 1,
-                        "startColumnIndex": 0, "endColumnIndex": ncols}],
+                        "startColumnIndex": col0, "endColumnIndex": ncols}],
             "booleanRule": {"condition": {"type": "CUSTOM_FORMULA",
                                           "values": [{"userEnteredValue": f'=${stage_letter}{first_row}="{stage}"'}]},
                             "format": {"backgroundColor": _rgb(color)}}}}})
@@ -335,7 +335,19 @@ def tracker_tab_requests(spec: dict, tab_name: str, sheet_id: int, editors: list
         "fields": "title,gridProperties(rowCount,columnCount,frozenRowCount,frozenColumnCount)"}},
         _header_cells(sheet_id, hr - 1, [c["name"] for c in cols],
                       links={c["name"]: c["header_link"] for c in cols if c.get("header_link")})]
-    for i, c in enumerate(cols):
+    reqs += _tracker_column_requests(t, sheet_id, 0)
+    if t.get("color_by"):
+        reqs += _stage_rules(spec, sheet_id, lmap[t["color_by"]], len(cols), hr + 1, lmap.get("Detail"))
+    editable = [f"{lmap[n]}{hr + 1}:{lmap[n]}{TRACKER_ROWS}" for n in t["protection"]["editable_columns"]]
+    reqs.append(_protect(sheet_id, tab_name, editable, editors))
+    return reqs
+
+
+def _tracker_column_requests(t: dict, sheet_id: int, first: int) -> list[dict]:
+    """Width, hidden, validation and note of a tracker tab's columns from index `first` on."""
+    cols, hr, lmap = t["columns"], t["header_row"], letters(t["columns"])
+    reqs = []
+    for i, c in enumerate(cols[first:], start=first):
         if c.get("width"):
             reqs.append(_width(sheet_id, i, c["width"]))
         if c.get("hidden"):
@@ -348,11 +360,56 @@ def tracker_tab_requests(spec: dict, tab_name: str, sheet_id: int, editors: list
         if c.get("note"):
             reqs.append({"updateCells": {"start": {"sheetId": sheet_id, "rowIndex": hr - 1, "columnIndex": i},
                                          "rows": [{"values": [{"note": c["note"]}]}], "fields": "note"}})
-    if t.get("color_by"):
-        reqs += _stage_rules(spec, sheet_id, lmap[t["color_by"]], len(cols), hr + 1, lmap.get("Detail"))
-    editable = [f"{lmap[n]}{hr + 1}:{lmap[n]}{TRACKER_ROWS}" for n in t["protection"]["editable_columns"]]
-    reqs.append(_protect(sheet_id, tab_name, editable, editors))
     return reqs
+
+
+def tracker_append_requests(spec: dict, tab_name: str, sheet_id: int, have: int, column_count: int) -> list[dict]:
+    """Columns added at the end of a tracker tab's spec since the tab was built (it has the first
+    `have`): grid columns if needed, their header cells, formats and row colours. Existing cells,
+    rows and protection are not touched."""
+    t = tab(spec, tab_name)
+    cols, hr, lmap = t["columns"], t["header_row"], letters(t["columns"])
+    new = cols[have:]
+    reqs = []
+    if column_count < len(cols):
+        reqs.append({"appendDimension": {"sheetId": sheet_id, "dimension": "COLUMNS",
+                                         "length": len(cols) - column_count}})
+    reqs.append(_header_cells(sheet_id, hr - 1, [c["name"] for c in new], col0=have,
+                              links={c["name"]: c["header_link"] for c in new if c.get("header_link")}))
+    reqs += _tracker_column_requests(t, sheet_id, have)
+    if t.get("color_by"):
+        reqs += _stage_rules(spec, sheet_id, lmap[t["color_by"]], len(cols), hr + 1, col0=have)
+    return reqs
+
+
+def flag_header_requests(spec: dict, sheet_id: int, grid=None) -> list[dict]:
+    """The flag tab's header cells (labels, link formulas) and their value validation. With `grid` (a
+    values_get of A1:T3), only the labels that differ from the spec and no formulas: the upgrade of a
+    tab built by an older layout. Validations are always (re)set."""
+    reqs, cells = [], {}
+    for h in spec["flagbook"]["header_cells"]:
+        if "label" in h and (grid is None or label_differs(grid, h)):
+            cells[h["label"]] = {"userEnteredValue": {"stringValue": h["text"]},
+                                 "userEnteredFormat": {"textFormat": {"bold": True}, "wrapStrategy": "WRAP"}}
+        if "cell" in h and grid is None:
+            cells[h["cell"]] = {"userEnteredValue": {"formulaValue": h["formula"]}}
+        if h.get("validation"):
+            reqs.append(_validation(sheet_id, h["value"], h["validation"]))
+    for a1, cell in cells.items():
+        g = _grid(sheet_id, a1)
+        reqs.append({"updateCells": {"start": {"sheetId": sheet_id, "rowIndex": g["startRowIndex"],
+                                               "columnIndex": g["startColumnIndex"]},
+                                     "rows": [{"values": [cell]}], "fields": ",".join(
+                                         ["userEnteredValue"] + (["userEnteredFormat(textFormat,wrapStrategy)"]
+                                                                 if "userEnteredFormat" in cell else []))}})
+    return reqs
+
+
+def label_differs(grid, h: dict) -> bool:
+    g = _grid(0, h["label"])
+    r, c = g["startRowIndex"], g["startColumnIndex"]
+    have = grid[r][c] if r < len(grid) and c < len(grid[r]) else ""
+    return " ".join(str(have or "").split()) != " ".join(h["text"].split())
 
 
 def flag_template_requests(spec: dict, sheet_id: int, editors: list[str]) -> list[dict]:
@@ -364,22 +421,7 @@ def flag_template_requests(spec: dict, sheet_id: int, editors: list[str]) -> lis
         "gridProperties": {"frozenRowCount": tb["header_row"], "columnCount": 26,
                            "rowCount": max(tb["last_row"], int(re.search(r"(\d+)$", tb["hidden_range"]).group(1))) + 10}},
         "fields": "title,gridProperties(frozenRowCount,rowCount,columnCount)"}}]
-    cells = {}
-    for h in fb["header_cells"]:
-        if "label" in h:
-            cells[h["label"]] = {"userEnteredValue": {"stringValue": h["text"]},
-                                 "userEnteredFormat": {"textFormat": {"bold": True}, "wrapStrategy": "WRAP"}}
-        if "cell" in h:
-            cells[h["cell"]] = {"userEnteredValue": {"formulaValue": h["formula"]}}
-        if h.get("validation"):
-            reqs.append(_validation(sheet_id, h["value"], h["validation"]))
-    for a1, cell in cells.items():
-        g = _grid(sheet_id, a1)
-        reqs.append({"updateCells": {"start": {"sheetId": sheet_id, "rowIndex": g["startRowIndex"],
-                                               "columnIndex": g["startColumnIndex"]},
-                                     "rows": [{"values": [cell]}], "fields": ",".join(
-                                         ["userEnteredValue"] + (["userEnteredFormat(textFormat,wrapStrategy)"]
-                                                                 if "userEnteredFormat" in cell else []))}})
+    reqs += flag_header_requests(spec, sheet_id)
     reqs.append(_header_cells(sheet_id, tb["header_row"] - 1, [c["name"] for c in cols]))
     rows = []  # example row, then the formula columns for every input row
     for r in range(tb["example_row"], tb["last_row"] + 1):

@@ -143,6 +143,7 @@ def test_track_detail_with_flag_diff_and_qa_links(tmp_path):
         write_json(r.attempt("x", n, 1), {"name": f"x-i{n}-a1", "outcome": "verified"})
         write_json(r.result("x", n), {"ok": True})
     (r.inputs("x", 2) / "refant_ignore.txt").write_text("ea26\n")
+    (r.inputs("x", 2) / "refant_keep.txt").write_text("ea07\n")
     write_json(r.review("x", 1), {"verdict": "restart", "by": "rev"})
     append_jsonl(r.events, {"ts": "t", "eb": "x", "from": "A", "to": "B", "reason": "r"})
     append_jsonl(r.events, {"ts": "t", "eb": "y", "from": "A", "to": "B", "reason": "r"})
@@ -150,7 +151,7 @@ def test_track_detail_with_flag_diff_and_qa_links(tmp_path):
     i1, i2 = d["iterations"]
     assert i1["diffs"] == {} and i1["review"]["verdict"] == "restart"
     assert "+mode='manual' antenna='ea10'" in i2["diffs"]["manual_flagging.txt"]
-    assert "+ea26" in i2["diffs"]["refant_ignore.txt"]
+    assert "+ea26" in i2["diffs"]["refant_ignore.txt"] and "+ea07" in i2["diffs"]["refant_keep.txt"]
     assert i2["qa_url"] == "https://ws-uv.canfar.net/arc/files/projects/P/products/x/iter_2/index.html"
     assert len(d["events"]) == 1 and "pass" in d["actions"]
 

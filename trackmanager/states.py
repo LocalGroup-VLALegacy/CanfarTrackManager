@@ -48,7 +48,7 @@ CONTROLLER, OPERATOR, REVIEWER = "controller", "operator", "reviewer"
 # Reviewer verdicts (flag-tab M1): COMPLETE -> pass, RESTART -> restart; MANUAL REVIEW and
 # HELP REQUESTED hold the track for the operator (no rerun) until a later pass or restart.
 REVIEW_ACTIONS = ("pass", "restart", "manual_review", "help_requested")
-INPUT_FILES = ("manual_flagging.txt", "refant_ignore.txt")  # what a restart may carry
+INPUT_FILES = ("manual_flagging.txt", "refant_ignore.txt", "refant_keep.txt")  # what a restart may carry
 # Operator actions (inbox/decisions; trackmanager/decide.py and the dashboard write them).
 OPERATOR_ACTIONS = ("retry", "recheck", "include", "skip", "needs_manual", "hold", "release", "reopen",
                     "requested")  # requested: the SDM was requested at NRAO (starts the stale-request clock)

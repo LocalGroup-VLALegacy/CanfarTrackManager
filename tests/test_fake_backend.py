@@ -244,7 +244,7 @@ def test_review_restart_then_pass(tmp_path):
     flags = tmp_path / "flags.txt"
     flags.write_text("# Manual flagging for track trk\n# Config: D\nmode='manual' antenna='ea10' scan='5' reason='test'\n")
     decide(root, "--eb", "trk", "--action", "restart", "--flags", str(flags), "--refant-ignore", "ea26",
-           "--notes", "RFI")
+           "--refant-keep", "ea07,ea05", "--notes", "RFI")
     decide(root, "--eb", "trk", "--action", "pass", "--iteration", "1")  # stale: applies after the restart
     controller(cfg, root)
     st = read_json(root / "state" / "trk.json")
@@ -252,8 +252,9 @@ def test_review_restart_then_pass(tmp_path):
     i2 = root / "tracks" / "trk" / "iter_2"
     assert (i2 / "inputs" / "manual_flagging.txt").read_text() == flags.read_text()
     assert (i2 / "inputs" / "refant_ignore.txt").read_text() == "ea26\n"
+    assert (i2 / "inputs" / "refant_keep.txt").read_text() == "ea07,ea05\n"
     res = read_json(i2 / "result.json")
-    assert res["iteration"] == 2 and set(res["inputs"]) == {"manual_flagging.txt", "refant_ignore.txt"}
+    assert res["iteration"] == 2 and set(res["inputs"]) == {"manual_flagging.txt", "refant_ignore.txt", "refant_keep.txt"}
     rev = read_json(root / "tracks" / "trk" / "iter_1" / "review.json")
     assert rev["verdict"] == "restart" and rev["notes"] == "RFI"
     archived = {d["action"]: d["result"] for d in map(read_json, (root / "inbox" / "archive").glob("*.json"))}
@@ -278,7 +279,7 @@ def test_review_restart_then_pass(tmp_path):
     assert "iteration 2</a> (approved)" in track_page and "iteration 1</a> (restart)" in track_page
     prov = read_json(sci / "provenance.json")
     assert prov["iteration"] == 2 and prov["splits"] == ["trk.ms.split"]
-    assert set(prov["inputs_sha256"]) == {"manual_flagging.txt", "refant_ignore.txt"}
+    assert set(prov["inputs_sha256"]) == {"manual_flagging.txt", "refant_ignore.txt", "refant_keep.txt"}
     assert not (root / "tracks" / "trk" / "raw").exists()  # deleted once the track passed
     assert not (i2 / "splits").exists()
     assert (qa1 / "index.html").exists()  # earlier iterations' QA stays, next to the approved one

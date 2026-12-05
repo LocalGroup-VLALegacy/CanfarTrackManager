@@ -92,7 +92,7 @@ def test_flag_template_requests(spec):
     assert copy[:2] == [{"deleteProtectedRange": {"protectedRangeId": 5}}, {"deleteProtectedRange": {"protectedRangeId": 6}}]
     prot = copy[2]["addProtectedRange"]["protectedRange"]
     un = {(u["startRowIndex"], u["endRowIndex"], u["startColumnIndex"], u["endColumnIndex"]) for u in prot["unprotectedRanges"]}
-    assert un == {(6, 150, 3, 15), (0, 1, 12, 13), (0, 1, 14, 15)}  # D7:O150, M1, O1
+    assert un == {(6, 150, 3, 15), (0, 1, 12, 13), (0, 1, 14, 15), (0, 1, 16, 17)}  # D7:O150, M1, O1, Q1
     assert prot["range"] == {"sheetId": 77}
     verdict = [r["setDataValidation"] for r in reqs if "setDataValidation" in r
                and r["setDataValidation"]["range"]["startColumnIndex"] == 12 and r["setDataValidation"]["range"]["startRowIndex"] == 0]
@@ -112,7 +112,7 @@ def test_flag_tab_name_and_cells(spec):
     cells = sheets.flag_tab_cells(spec, ctx)
     assert cells["E1"] == IC10_ARCHIVE["sdm"] and cells["E4"] == "D" and cells["H1"] == 2
     assert [cells[f"V{i}"] for i in (1, 2, 3)] == IC10_ARCHIVE["fields"]
-    assert "M1" not in cells and "O1" not in cells  # reviewer cells untouched
+    assert "M1" not in cells and "O1" not in cells and "Q1" not in cells  # reviewer cells untouched
 
 
 def test_preview_xlsx(spec, tmp_path):

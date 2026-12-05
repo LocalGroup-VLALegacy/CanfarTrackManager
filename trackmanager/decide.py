@@ -3,6 +3,7 @@
     python -m trackmanager.decide --root ../runs/r1 --eb bad --action retry
     python -m trackmanager.decide --root ../runs/r1 --eb X --action restart \\
         --flags my_flags.txt --refant-ignore ea26 --notes "RFI in scan 5"
+    python -m trackmanager.decide --root ../runs/r1 --eb X --action restart --refant-keep ea07,ea05,ea02
     python -m trackmanager.decide --root ../runs/r1 --eb X --action pass
     python -m trackmanager.decide --root ../runs/r1 --eb X --action reopen --notes "completed by mistake"
 Actions: retry | recheck | include | skip | needs_manual (only applied in AWAITING_DECISION; skip also
@@ -32,23 +33,30 @@ def main(argv=None):
     p.add_argument("--iteration", type=int, help="iteration the verdict is for (default: current)")
     p.add_argument("--flags", type=Path, help="manual_flagging.txt for the next iteration (restart)")
     p.add_argument("--refant-ignore", help="antennas to avoid as refant, e.g. ea26,ea10 (restart)")
+    p.add_argument("--refant-keep", help="the only antennas the pipeline may use as refant, in order of "
+                                         "preference, e.g. ea07,ea05,ea02 (restart)")
     p.add_argument("--notes", default="")
     a = p.parse_args(argv)
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", a.eb):
         p.error(f"invalid EB name {a.eb!r} (letters, digits, '.', '_', '-')")
-    if a.action != "restart" and (a.flags or a.refant_ignore):
-        p.error("--flags and --refant-ignore go with --action restart")
+    if a.action != "restart" and (a.flags or a.refant_ignore or a.refant_keep):
+        p.error("--flags, --refant-ignore and --refant-keep go with --action restart")
     inputs = None
     if a.action == "restart":
         inputs = {}
         if a.flags:
             inputs["manual_flagging.txt"] = a.flags.read_text()
-        if a.refant_ignore:
-            if not re.fullmatch(r"ea\d\d(,ea\d\d)*", a.refant_ignore):
-                p.error("--refant-ignore must look like ea26 or ea26,ea10")
-            inputs["refant_ignore.txt"] = a.refant_ignore + "\n"
-    path = write_decision(Path(a.root).resolve(), a.eb, a.action, iteration=a.iteration, notes=a.notes,
-                          inputs=inputs)
+        for opt, name in (("refant_ignore", "refant_ignore.txt"), ("refant_keep", "refant_keep.txt")):
+            v = getattr(a, opt)
+            if v:
+                if not re.fullmatch(r"ea\d\d(,ea\d\d)*", v):
+                    p.error(f"--{opt.replace('_', '-')} must look like ea07 or ea07,ea05")
+                inputs[name] = v + "\n"
+    try:
+        path = write_decision(Path(a.root).resolve(), a.eb, a.action, iteration=a.iteration, notes=a.notes,
+                              inputs=inputs)
+    except ValueError as e:
+        p.error(str(e))
     print(f"wrote {path}")
 
 

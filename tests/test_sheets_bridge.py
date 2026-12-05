@@ -121,7 +121,7 @@ def test_review_loop_through_the_sheets(tmp_path):
     assert url == f"https://docs.google.com/spreadsheets/d/{tabs[0]['spreadsheet_id']}/edit#gid={tabs[0]['gid']}"
     book = sh.book(title)                                               # its own spreadsheet, in the folder
     assert [s["properties"]["title"] for s in book.meta()["sheets"]] == [title, "README"]
-    assert len(book.sheet(title)["protectedRanges"][0]["unprotectedRanges"]) == 3   # reviewer ranges open
+    assert len(book.sheet(title)["protectedRanges"][0]["unprotectedRanges"]) == 4   # reviewer ranges open (D7:O150, M1, O1, Q1)
     files = FakeDrive("FOLDER", directory=fake).files
     assert [(f["name"], f["parents"], f["appProperties"]["trackmanager_eb"]) for f in files.values()] == \
         [("t flags D_trk-a", ["FOLDER"], "trk-a")]
@@ -148,11 +148,13 @@ def test_review_loop_through_the_sheets(tmp_path):
                 Name_of_QA_person="Reviewer A")
     sh.flag_row(title, 9, Apply_Row=False, Issue_Description="not this", Scan="3", Name_of_QA_person="A")
     sh.put(title, "O1", "ea26")
+    sh.put(title, "Q1", "ea07, ea05")
     st = until(cfg, root, fake, "trk-a", lambda s: s["iteration"] == 2 and s["stage"] == "AWAITING_REVIEW")
     flags = (root / "tracks" / "trk-a" / "iter_2" / "inputs" / "manual_flagging.txt").read_text().splitlines()
     assert flags[2:] == ["mode='manual' scan='5' antenna='ea10' reason='[MANUAL] Issue: ea10s bad. Flagged by Reviewer A'",
                          "mode='manual' field='3C48' spw='7' reason='[MANUAL] Issue: RFI. Flagged by Reviewer A'"]
     assert (root / "tracks" / "trk-a" / "iter_2" / "inputs" / "refant_ignore.txt").read_text() == "ea26\n"
+    assert (root / "tracks" / "trk-a" / "iter_2" / "inputs" / "refant_keep.txt").read_text() == "ea07,ea05\n"
     assert sh.cell(title, "M1") in ("", None) and sh.cell(title, "M2").startswith("iteration 1: RESTART applied")
     assert (sh.cell(title, "S7"), sh.cell(title, "S8"), sh.cell(title, "S9")) == (2, 2, None)
     assert sh.cell(title, "T7") == "" and sh.cell(title, "H1") == 2
@@ -163,6 +165,7 @@ def test_review_loop_through_the_sheets(tmp_path):
     assert sh.tracker("QA Sign-up", 2, "QA Reviewer") == "Reviewer A"
     assert sh.tracker("Track Summary", 2, "Verdict") == "RESTART (iteration 1)"
     assert sh.tracker("Track Summary", 2, "Avoid as refant") == "ea26"
+    assert sh.tracker("Track Summary", 2, "Keep as refant") == "ea07,ea05"
 
     # untick row 8 (cumulative flags: unticking drops it), then hold for the operator
     sh.flag_row(title, 8, Apply_Row=False)
@@ -316,6 +319,77 @@ def test_protection_drift_on_a_flag_tab_raises_the_alarm(tmp_path, monkeypatch):
     assert any("protection drift" in e["reason"] for e in read_jsonl(ctl.r.events))
 
 
+def test_refant_cells_are_checked_before_a_restart(tmp_path, monkeypatch):
+    monkeypatch.setenv("TM_FAKE_SHEETS_DIR", str(tmp_path))
+    b, ctl, states, t, f = bridge_for(tmp_path, {"x": "AWAITING_REVIEW"})
+    b.publish(states)
+    book, title = tab_of(b, "x")
+    book.set_value(title, "O1", "ea26,ea07")
+    book.set_value(title, "Q1", "ea07,ea05")
+    book.set_value(title, "M1", "RESTART")
+    b.ingest()
+    assert not b.state["pending"] and "ea07 both avoided (O1) and kept (Q1)" in b.state["acks"]["x"]
+    book.set_value(title, "Q1", "ea7")
+    b.ingest()
+    assert "keep-refant 'ea7'" in b.state["acks"]["x"]
+    book.set_value(title, "O1", "")
+    book.set_value(title, "Q1", "ea07,ea05")
+    b.ingest()
+    d = read_json(ctl.r.inbox / b.state["pending"]["x"]["file"])
+    assert d["inputs"]["refant_keep.txt"] == "ea07,ea05\n" and "refant_ignore.txt" not in d["inputs"]
+
+
+def test_a_tab_from_an_older_layout_is_upgraded_once(tmp_path, monkeypatch):
+    """Tabs made before Q1 existed: label and validation written, protection reset to the spec's
+    ranges, reviewer input kept; the protection check is then clean."""
+    monkeypatch.setenv("TM_FAKE_SHEETS_DIR", str(tmp_path))
+    b, ctl, states, t, f = bridge_for(tmp_path, {"x": "AWAITING_REVIEW"})
+    b.publish(states)
+    book, title = tab_of(b, "x")
+    sh = book.sheet(title)
+    gid = sh["properties"]["sheetId"]
+    book.batch_update([{"deleteProtectedRange": {"protectedRangeId": sh["protectedRanges"][0]["protectedRangeId"]}},
+                       sheets._protect(gid, title, ["D7:O150", "M1", "O1"], b.editors)])   # the layout-1 lock
+    book.set_value(title, "P1", None)
+    book.set_value(title, "O1", "ea26")
+    book.set_value(title, "E7", "a reviewer's row")
+    b.state["tabs"]["x"].pop("layout")
+    b.drift = []
+    b.publish(states)
+    assert b.state["tabs"]["x"]["layout"] == b.fb["layout"] == 2
+    assert book.get_value(title, "P1").startswith("Keep as refant?")
+    assert (book.get_value(title, "O1"), book.get_value(title, "E7")) == ("ea26", "a reviewer's row")
+    prot, = book.sheet(title)["protectedRanges"]
+    assert len(prot["unprotectedRanges"]) == 4 and b.status()["drift"] == []
+    calls = book.calls
+    b.publish(states)
+    assert book.calls <= calls + 1                                  # once only (at most the protection read)
+
+
+def test_a_tracker_without_a_new_column_is_written_and_then_gets_it(tmp_path, monkeypatch):
+    """Code deployed before init --sheets appended a new last column (Keep as refant): the bridge
+    writes every other column and raises drift; after init --sheets, a new bridge fills the column."""
+    monkeypatch.setenv("TM_FAKE_SHEETS_DIR", str(tmp_path))
+    b, ctl, states, t, f = bridge_for(tmp_path, {"x": "AWAITING_REVIEW"})
+    sh = t.sheet("Track Summary")
+    n = len(sheets.tab(b.spec, "Track Summary")["columns"]) - 1
+    sh["properties"]["gridProperties"]["columnCount"] = n
+    for key in [k for k in sh["cells"] if k[1] >= n]:
+        del sh["cells"][key]
+    (ctl.r.inputs("x", 1)).mkdir(parents=True)
+    (ctl.r.inputs("x", 1) / "refant_keep.txt").write_text("ea07\n")
+    b.publish(states)
+    lm = sheets.letters(sheets.tab(b.spec, "Track Summary")["columns"])
+    assert b.alarm() and "no column(s) Keep as refant" in b.alarm()
+    assert t.get_value("Track Summary", f"{lm['Trackname']}2") == "x"
+    rep = sheets_setup.build(ctl.cfg, t, "tracker", FAKE_SA)
+    assert rep["repaired"] == ["Track Summary: column(s) Keep as refant appended"]
+    b2 = Bridge(ctl, tracker=t, flagbook=f, drive=b.drive, books=FakeSheets.REGISTRY.__getitem__)
+    b2.publish(states)
+    assert t.get_value("Track Summary", f"{lm['Keep as refant']}2") == "ea07"
+    assert t.get_value("Track Summary", f"{lm['Trackname']}2") == "x" and b2.status()["drift"] == []
+
+
 def test_lost_bridge_state_finds_existing_rows_and_tabs(tmp_path, monkeypatch):
     monkeypatch.setenv("TM_FAKE_SHEETS_DIR", str(tmp_path))
     b, ctl, states, t, f = bridge_for(tmp_path, {"a": "AWAITING_REVIEW", "b": "CALIBRATING"})
@@ -353,7 +427,7 @@ def test_template_rows_are_copied_but_its_verdict_is_not(tmp_path, monkeypatch):
     assert [book.get_value(title, a) for a in ("M1", "D7", "E7", "S7")] == [None, True, "TEST", None]
     assert book.get_value(title, "R7").startswith("=IF(") and book.sheet(title)["properties"].get("hidden") is not True
     prot, = book.sheet(title)["protectedRanges"]                    # reviewer protection, not TEMPLATE's lock
-    assert len(prot["unprotectedRanges"]) == 3
+    assert len(prot["unprotectedRanges"]) == 4                     # D7:O150, M1, O1, Q1
     b.ingest()
     assert not b.state["pending"] and "x" not in b.state["acks"]    # no verdict in the copy
 
@@ -439,10 +513,12 @@ def test_status_tab_shows_the_heartbeat_stages_and_alarms(tmp_path, monkeypatch)
     b, ctl, states, t, f = bridge_for(tmp_path, {"a": "AWAITING_DATA", "b": "AWAITING_DATA", "c": "DONE"})
     from trackmanager.sheet_context import _stamp
     from trackmanager.store import iso, parse_iso
+    import datetime as dt
     now = iso()
+    cert_end = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=30)).strftime("%b %d %H:%M:%S %Y GMT")
     write_json(ctl.r.heartbeat, {"holder": "sess1", "ts": now, "owner": "op", "poll_s": 300,
                                  "code": {"trackmanager": {"sha": "abcdef1234567890", "describe": "v0.7"}},
-                                 "cert_not_after": "Dec  6 10:00:00 2026 GMT",
+                                 "cert_not_after": cert_end,                 # far from expiry: no cert alarm
                                  "archive_alarm": {"consecutive_failures": 3, "last_ok": None, "error": "TAP down"}})
     b.publish(states)
     lay = sheets.status_layout(b.spec)

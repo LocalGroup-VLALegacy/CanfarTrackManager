@@ -85,7 +85,7 @@ It refreshes every minute. The **Refresh** button refreshes at once.
 |---|---|
 | Header | controller state (running / STALE / exited), its session and account, your account and mode; alarms: stale heartbeat, cert < 48 h, archive sync, Sheets errors and protection drift, ACL drift, orphan sessions, disk gate, project space ≥ 90% full |
 | Overview | worker slots, disk model, archive and Sheets health, cert days left; **Needs you** (decisions, data requests, stale requests, reviewer and operator holds, many iterations, the Sheets bridge's items); counts by target × config × stage |
-| Tracks | every track with header filters (type part of an EB name under `eb`); click a row to select it; for the selected one: iterations (attempts, verdicts, QA links), changes in `manual_flagging.txt` / `refant_ignore.txt` between iterations, events, and **actions** |
+| Tracks | every track with header filters (type part of an EB name under `eb`); click a row to select it; for the selected one: iterations (attempts, verdicts, QA links), changes in `manual_flagging.txt`, `refant_ignore.txt` and `refant_keep.txt` between iterations, events, and **actions** |
 | Jobs | every job, filtered by kind, status and failure class, or by typing under any column header (e.g. a track under `eb`); failure rate and wall time by array config; click a job row for the last 200 kB of any of its log files |
 | Inbox | decisions waiting for the controller, and processed ones with their result (`applied` or `ignored: …`) |
 | Help | the reference below |
@@ -184,13 +184,14 @@ honours a `setfacl` **write** grant; so far only read grants are verified.
 
 - **Tracks**: Every track, in queue order. Click a column header to sort; type in the box under a header to filter (e.g. part of an EB name under 'eb'). Click a row, or pick it in 'Track' below, to see its history and act on it.
 - **Track select**: The track shown below: its iterations, attempts, verdicts, QA links, flag changes and events.
-- **Track detail**: The selected track: stage and detail; per iteration, each attempt's session and outcome, the review verdict, a link to that iteration's QA pages, and what changed in the flags (manual_flagging.txt) and refant list (refant_ignore.txt) since the previous iteration. QA links open only while you are logged in at canfar.net in the same browser (else PermissionDenied).
+- **Track detail**: The selected track: stage and detail; per iteration, each attempt's session and outcome, the review verdict, a link to that iteration's QA pages, and what changed in the flags (manual_flagging.txt) and refant lists (refant_ignore.txt, refant_keep.txt) since the previous iteration. QA links open only while you are logged in at canfar.net in the same browser (else PermissionDenied).
 - **Events**: Every change of stage and every action on this track, newest first, with who or what made it (the controller session, an operator account, or a reviewer from the flag sheet).
 - **Actions**: Send a decision about this track to the controller. The list holds only what the controller will apply in the track's current state. The decision is written to inbox/decisions/ and applied on the controller's next cycle; see the Inbox tab for the result. Hidden for read-only accounts.
 - **Action select**: What to do with this track. The text under the box explains the selected action.
 - **Notes**: Why you are doing this. Kept with the decision and shown in the track's events.
 - **Flags**: Restart only: the manual flag commands for the next iteration, one per line, in the pipeline's manual_flagging.txt format. Leave empty to rerun without manual flags.
 - **Refant**: Restart only: antennas the pipeline must not choose as reference antenna, comma separated (ea26,ea10).
+- **Refant keep**: Restart only: the only antennas the pipeline may use as reference antenna, in order of preference (ea07,ea05). Overrides the avoid list; an antenna in both is refused.
 - **Send**: Write the decision to inbox/decisions/. Actions that are hard to undo (skip, needs_manual, reopen, pass, restart) ask for a second press on Confirm.
 - **Confirm**: Send the decision you selected. Press only if the track and action above are right.
 - **Link**: Shown while the track waits for data, or after its download failed (an expired link): paste the download link from NRAO's email. One NRAO request can cover several EBs, and its link then holds all of them: every EB in the link that is waiting for data starts, not only this one (the link must hold this EB). It is hidden as you type and kept only where the controller's account can read it (secrets/links/); the dashboard, logs and status page show only its host and a short hash. The controller starts (or resumes) the downloads on its next cycle.

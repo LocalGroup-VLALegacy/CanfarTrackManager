@@ -94,7 +94,7 @@ bash scripts/submit_controller.sh examples/project_ic10.yaml [/arc/projects/<spa
 python -m trackmanager.status --root /arc/projects/<space>/<run>
 # dashboard: notebooks/Dashboard.ipynb in your own notebook session (docs/dashboard.md)
 python -m trackmanager.access --project <project.yaml> [--apply]   # group access for other members
-python -m trackmanager.decide --root <run> --eb <EB> --action restart --flags flags.txt --refant-ignore ea26
+python -m trackmanager.decide --root <run> --eb <EB> --action restart --flags flags.txt --refant-ignore ea26   # or --refant-keep ea07,ea05
 python -m trackmanager.decide --root <run> --eb <EB> --action pass
 python -m trackmanager.decide --root <run> --eb <EB> --action requested   # SDM requested at NRAO (docs/ingest.md)
 python -m trackmanager.link --root <run> [--eb <EB>]                     # paste the emailed link (hidden prompt); starts every EB in it

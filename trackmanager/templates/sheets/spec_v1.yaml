@@ -103,6 +103,8 @@ tracker:
            header_link: "${qa.home_url}", note: "Click this header for the QA home page (all tracks)."}
         - {name: QA history,        source: links.qa_track,         width: 90, link_text: all iterations}
         - {name: Flags tab,         source: links.flag_tab,         width: 80, link_text: flags}
+        # Added 2026-12-05, last so a tab built before it keeps its columns in place until rebuilt.
+        - {name: Keep as refant,    source: review.refant_keep,     width: 110}
       protection: {mode: whole_tab, editable_columns: []}
 
     - name: QA Sign-up
@@ -163,6 +165,8 @@ tracker:
 flagbook:
   title: "${project.name} flag template"
   tab_name: "{config}_{project}_{mjd}_{ebid}"      # e.g. D_20A-346_59786_42455346
+  layout: 2                                         # bump when header_cells or protection change: the bridge
+                                                    # upgrades older track tabs once (2: Keep-refant Q1, 2026-12-05)
   template_tab: TEMPLATE                            # the project's flag template: built from this spec, then
                                                     # copied for each track when it first calibrates. Operators
                                                     # put the project's likely flags in it (rows 7+); a copy keeps
@@ -182,6 +186,8 @@ flagbook:
         untick a row to drop that flag); COMPLETE accepts the track. MANUAL REVIEW and HELP REQUESTED
         hold the track for the operator, with no rerun, until you set RESTART or COMPLETE.
         Field names must match the track's fields (dropdown) or be a wildcard such as IC10*.
+        Reference antennas for the next run: O1 lists antennas to avoid; Q1 the only ones to use, in
+        order of preference (Q1 overrides O1; an antenna in both is an error).
         Errors found when your verdict is read appear in M2 and in the "Check" column; the verdict
         is not used until they are fixed.
         The sheet stays after the track is complete. If a track was completed by mistake, ask the
@@ -207,6 +213,8 @@ flagbook:
     - {label: L2, text: "Status of your verdict", value: M2, source: review.ack}
     - {label: N1, text: "Avoid refant?\n(e.g. ea26 or ea26,ea10)", value: O1, source: reviewer,
        validation: {type: CUSTOM_FORMULA, formula: '=OR(O1="", REGEXMATCH(O1, "^ea\d\d(,ea\d\d)*$"))', strict: true}}
+    - {label: P1, text: "Keep as refant?\n(only these, in order,\ne.g. ea07,ea05)", value: Q1, source: reviewer,
+       validation: {type: CUSTOM_FORMULA, formula: '=OR(Q1="", REGEXMATCH(Q1, "^ea\d\d(,ea\d\d)*$"))', strict: true}}
     - {label: N2, text: "Track completed?",   value: O2, source: review.completed}
   table:
     header_row: 5
@@ -256,6 +264,6 @@ flagbook:
          formula: '=$D7=TRUE'}
   protection:
     mode: whole_tab
-    editable_ranges: ["D7:O150", "M1", "O1"]       # reviewers, on each track's tab: the table and the two decision cells
-    copy_clear_ranges: ["M1", "O1", "S7:T150"]     # never carried from TEMPLATE into a track's tab: verdict,
-                                                    # avoid-refant, Added in iter, Check
+    editable_ranges: ["D7:O150", "M1", "O1", "Q1"] # reviewers, on each track's tab: the table and the decision cells
+    copy_clear_ranges: ["M1", "O1", "Q1", "S7:T150"]  # never carried from TEMPLATE into a track's tab: verdict,
+                                                    # avoid-refant, keep-refant, Added in iter, Check

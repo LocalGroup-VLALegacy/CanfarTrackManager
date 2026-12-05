@@ -121,7 +121,7 @@ say "workdir $WORK, SDM via ${SDM_MODE:-link}"
 
 # Reviewer inputs, frozen by the controller when the restart was applied.
 declare -A INPUT_SHA=()
-for f in manual_flagging.txt refant_ignore.txt; do
+for f in manual_flagging.txt refant_ignore.txt refant_keep.txt; do
     if [[ -f $IDIR/inputs/$f ]]; then
         cp "$IDIR/inputs/$f" "$WORK/$f"
         INPUT_SHA[$f]=$(sha256sum "$WORK/$f" | cut -d' ' -f1)

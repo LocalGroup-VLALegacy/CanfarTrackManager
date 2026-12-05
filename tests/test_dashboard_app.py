@@ -89,10 +89,18 @@ def test_app_restart_carries_flags(tmp_path):
     assert d.flags.visible
     d.flags.value = "mode='manual' antenna='ea10'"
     d.refant.value = "ea26"
+    assert d.refant_keep.visible
+    d.refant_keep.value = "ea07, ea26"
+    d.send(confirmed=True)
+    assert "both avoided and kept" in d.action_msg.object and not d.written[1:]
+    d.refant_keep.value = "ea7"
+    d.send(confirmed=True)
+    assert "must look like" in d.action_msg.object
+    d.refant_keep.value = "ea07, ea05"
     d.send(confirmed=True)
     sent = read_json(r.inbox / d.written[-1])
     assert sent["iteration"] == 7 and sent["inputs"] == {"manual_flagging.txt": "mode='manual' antenna='ea10'\n",
-                                                         "refant_ignore.txt": "ea26\n"}
+                                                         "refant_ignore.txt": "ea26\n", "refant_keep.txt": "ea07,ea05\n"}
 
 
 def test_read_only_account_gets_no_actions(tmp_path, monkeypatch):

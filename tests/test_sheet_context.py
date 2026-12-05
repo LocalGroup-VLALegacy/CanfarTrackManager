@@ -45,6 +45,7 @@ def test_context_from_archive_preflight_manifest_and_jobs(tmp_path):
           "qa_url": "https://ws-uv.canfar.net/arc/files/x/iter_2/index.html"}
     (root.inputs(EB, 2)).mkdir(parents=True)
     (root.inputs(EB, 2) / "refant_ignore.txt").write_text("ea26\n")
+    (root.inputs(EB, 2) / "refant_keep.txt").write_text("ea07,ea05\n")
     write_json(root.review(EB, 1), {"verdict": "restart", "verdict_word": "RESTART"})
     jobs = {"a": {"eb": EB, "kind": "calibrate", "submitted": "2026-11-20T00:00:00Z", "job_id": "old"},
             "b": {"eb": EB, "kind": "calibrate", "submitted": "2026-11-23T00:00:00Z", "job_id": "new",
@@ -60,6 +61,7 @@ def test_context_from_archive_preflight_manifest_and_jobs(tmp_path):
     assert ctx["state"]["updated"] == "2026-11-24 03:01:29"
     assert ctx["job"]["job_id"] == "new" and ctx["run"]["sdm_gb"] == 127.4
     assert ctx["review"]["verdict"] == "RESTART (iteration 1)" and ctx["review"]["refant_ignore"] == "ea26"
+    assert ctx["review"]["refant_keep"] == "ea07,ea05"
     assert ctx["links"]["flag_tab"].endswith("gid=5") and ctx["links"]["qa_track"] == ""   # no history page yet
     # flag rows are checked against this metadata
     row = {"Apply Row": True, "Issue Description": "x", "Name of QA person": "R"}

@@ -45,7 +45,7 @@ PARTS = {
     "track_select": "The track shown below: its iterations, attempts, verdicts, QA links, flag changes and events.",
     "track_detail": "The selected track: stage and detail; per iteration, each attempt's session and outcome, the "
                     "review verdict, a link to that iteration's QA pages, and what changed in the flags "
-                    "(manual_flagging.txt) and refant list (refant_ignore.txt) since the previous iteration. QA "
+                    "(manual_flagging.txt) and refant lists (refant_ignore.txt, refant_keep.txt) since the previous iteration. QA "
                     "links open only while you are logged in at canfar.net in the same browser (else "
                     "PermissionDenied).",
     "events": "Every change of stage and every action on this track, newest first, with who or what made it "
@@ -58,6 +58,8 @@ PARTS = {
     "flags": "Restart only: the manual flag commands for the next iteration, one per line, in the pipeline's "
              "manual_flagging.txt format. Leave empty to rerun without manual flags.",
     "refant": "Restart only: antennas the pipeline must not choose as reference antenna, comma separated (ea26,ea10).",
+    "refant_keep": "Restart only: the only antennas the pipeline may use as reference antenna, in order of "
+                   "preference (ea07,ea05). Overrides the avoid list; an antenna in both is refused.",
     "send": "Write the decision to inbox/decisions/. Actions that are hard to undo (skip, needs_manual, reopen, "
             "pass, restart) ask for a second press on Confirm.",
     "confirm": "Send the decision you selected. Press only if the track and action above are right.",
@@ -228,7 +230,7 @@ TABS = [
     ("Header and alarms", ["header", "refresh", "relaunch", "alarms"]),
     ("Overview", ["overview", "needs_you", "link_any", "counts"]),
     ("Tracks", ["tracks", "track_select", "track_detail", "events", "actions", "action_select", "notes", "flags",
-                "refant", "send", "confirm", "link", "send_link"]),
+                "refant", "refant_keep", "send", "confirm", "link", "send_link"]),
     ("Jobs", ["jobs", "job_filters", "stats", "logs"]),
     ("Inbox", ["pending", "recent"]),
 ]

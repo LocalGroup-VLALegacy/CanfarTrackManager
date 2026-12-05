@@ -13,6 +13,7 @@ the controller with scripts/submit_controller.sh.
 from __future__ import annotations
 
 import html
+import re
 import subprocess
 from pathlib import Path
 
@@ -139,6 +140,8 @@ class Dashboard:
                           height=120, sizing_mode="stretch_width", visible=False, description=P["flags"])
         self.refant = make(pn.widgets.TextInput, name="Avoid as refant (restart only, e.g. ea26,ea10)", width=420,
                            visible=False, description=P["refant"])
+        self.refant_keep = make(pn.widgets.TextInput, name="Keep as refant (restart only, e.g. ea07,ea05)",
+                                width=420, visible=False, description=P["refant_keep"])
         self.action.param.watch(lambda e: self._restart_inputs(), "value")
         self.submit = make(pn.widgets.Button, name="Send to controller", button_type="primary", width=180,
                            description=P["send"])
@@ -168,7 +171,7 @@ class Dashboard:
                                   pn.Row(self.link, self.send_link_btn, tip(P["send_link"])), self.link_msg,
                                   visible=False, sizing_mode="stretch_width")
         self.actions_box = pn.Column(heading("Act on this track", "actions"), pn.Row(self.action, self.notes),
-                                     self.action_help, self.refant, self.flags,
+                                     self.action_help, pn.Row(self.refant, self.refant_keep), self.flags,
                                      pn.Row(self.submit, tip(P["send"]), self.confirm), self.action_msg,
                                      self.link_box, sizing_mode="stretch_width")
 
@@ -415,7 +418,7 @@ class Dashboard:
         a = self.action.value
         self.action_help.object = f"**{a}**: {H.ACTIONS.get(a, '')}" if a else ""
         restart = a == "restart"
-        self.flags.visible = self.refant.visible = restart
+        self.flags.visible = self.refant.visible = self.refant_keep.visible = restart
         self.confirm.visible = False
 
     def send(self, event=None, confirmed=False):
@@ -431,8 +434,13 @@ class Dashboard:
             inputs = {}
             if self.flags.value.strip():
                 inputs["manual_flagging.txt"] = self.flags.value.rstrip("\n") + "\n"
-            if self.refant.value.strip():
-                inputs["refant_ignore.txt"] = self.refant.value.strip() + "\n"
+            for w, name in ((self.refant, "refant_ignore.txt"), (self.refant_keep, "refant_keep.txt")):
+                v = re.sub(r"\s+", "", w.value)
+                if v and not re.fullmatch(r"ea\d\d(,ea\d\d)*", v):
+                    self.action_msg.object = f"Not sent: {name} must look like ea07 or ea07,ea05 (got {html.escape(v)!r})"
+                    return
+                if v:
+                    inputs[name] = v + "\n"
         try:
             path = inbox.write_decision(self.root, eb, action, notes=self.notes.value, inputs=inputs)
         except (OSError, ValueError) as e:
