@@ -141,7 +141,7 @@ it failed in. Queued tracks show `queue_position` and `blocked_by` in `state/<EB
 | `pipeline.casa_home`, `qa_deps`, `source_configs`, `repo` | CASA install (the config check fails if `bin/casa` is missing), QAPlotter deps, per-project cfgs (`VLA_PIPELINE_CONFIG_DIR`), ReductionPipeline checkout; they become the worker's environment |
 | `pipeline.resources` | `default` and `by_config` (array config) cores and RAM |
 | `pipeline.worker`, `pipeline.env` | what a worker session runs; extra environment for every track |
-| `project.session_prefix` | session-name prefix (default `tm`); also marks this project's workers when counting slots |
+| `project.session_prefix` | session-name prefix (default `tm`; letters and digits, at most 20); also marks this project's workers when counting slots |
 | `retention` | `trim_work`, `drop_prev_iter_work` (both default `true`), `keep_raw_after_done` and `keep_calibrator_splits` (both `false`), `science_dir` (default `<root>/science`) |
 | `qa` | `products_dir` (default `<root>/products`), `group` (read-only reviewer group, see `docs/qa_access.md`), `url_base` (ARC files service) |
 | `project.vla_project_codes`, `inputs` | VLA project codes to sync; `source` (`nrao_link` or `arc_path`) and `eb_list` (`archive`, or `file:<csv>` as an allow-list) |

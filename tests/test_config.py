@@ -107,6 +107,7 @@ def test_relative_paths_resolve_from_the_root_and_cli_root_overrides(tmp_path):
     (minimal(tracks="x"), "tracks: expected a list"),
     (minimal(pipeline={"workdir": "nfs"}), "pipeline.workdir"),
     (minimal(project={"root": "run"}), "project.name is required"),
+    (minimal(project={"name": "t", "root": "run", "session_prefix": "p" * 21}), "at most 20 characters"),
 ])
 def test_invalid_configs_name_the_problem(tmp_path, data, message):
     with pytest.raises(C.ConfigError, match=message):
