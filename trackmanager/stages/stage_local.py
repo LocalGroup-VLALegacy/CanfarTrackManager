@@ -150,6 +150,12 @@ def verify(ctl, st, att, retry_ok=default_retry):
     att["outcome"] = fclass
     write_json(a.path, att)
     a.job_row(ctl, att, status="failed_verification", failure_class=fclass, **common)
+    if workers.rejection(att):   # CANFAR refused the create: no worker ran
+        detail = workers.rejection_detail(att)
+        if k <= ctl.cfg.controller.auto_retry \
+                and not workers.rejection_is_final(att, read_json(attempt_ref(ctl, st, k - 1).path)):
+            return ctl.set_activity(st, S.QUEUED, f"staging attempt {k} {detail}; automatic retry")
+        return ctl.fail(st, f"staging attempt {k} {detail}; operator decision needed", fclass)
     if man is not None:      # a verdict about the data: retrying would give the same answer
         return ctl.fail(st, f"staging attempt {k}: {'; '.join(problems)}", fclass)
     live_same_name = any(s["status"] in LIVE for s in ctl.by_name(att["name"]))
