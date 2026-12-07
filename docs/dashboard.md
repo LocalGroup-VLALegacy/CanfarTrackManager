@@ -270,7 +270,7 @@ honours a `setfacl` **write** grant; so far only read grants are verified.
 - `target`: Science target(s) found in the track by preflight.
 - `queue_position`: Place in the queue among tracks waiting for a worker.
 - `blocked_by`: Why a queued track has not started: the worker limit (max_workers), the disk gate, or a hold.
-- `failure_class`: How the last failed run ended: failed (error exit), oom (out of memory), deadline, cancelled, or lost (the session vanished and left no result).
+- `failure_class`: How the last failed run ended: failed (error exit), oom (out of memory), deadline, cancelled, lost (the session vanished and left no result), or rejected (CANFAR refused to create the session; the detail gives the HTTP status and message).
 - `updated`: When the controller last changed this track (UTC).
 - `detail`: The controller's latest note on the track.
 - `qa`: Link to the latest iteration's QA pages. Log in at canfar.net in the same browser first: without it the page answers PermissionDenied.

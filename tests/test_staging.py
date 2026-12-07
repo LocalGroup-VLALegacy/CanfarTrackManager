@@ -195,6 +195,35 @@ def test_lost_create_response_for_a_stage_session_is_adopted_by_name(tmp_path):
     assert len(stage_submissions(root)) == 1
 
 
+def test_a_refused_stage_create_is_reported_on_the_next_cycle_not_after_grace(tmp_path):
+    """CANFAR refused attempt 1 (HTTP 500), so it is retried; attempt 2 gets the same refusal and stops.
+    grace_s is 600 s and the controller run times out at 90 s, so the result shows the wait was skipped."""
+    sdm = sdm_in(tmp_path)
+    cfg, root = project(tmp_path, [{"eb": "rej", "path": str(sdm), "mode": "ok", "sleep_s": 1}],
+                        grace_s=600, auto_retry=2)
+    controller(cfg, root, "--reject-create", "rej=500")
+    st = state(root, "rej")
+    assert st["stage"] == "AWAITING_DECISION" and st["failure_class"] == "rejected"
+    assert st["stage_attempt"] == 2
+    assert "staging attempt 2 rejected by CANFAR (HTTP 500: simulated refusal)" in st["detail"]
+    att = read_json(root / "tracks" / "rej" / "stage" / "attempt_1.json")
+    assert att["rejected"] and att["create_error"] == {"status": 500, "message": "simulated refusal"}
+    assert att["outcome"] == "rejected" and att["platform_status"] == "rejected"
+    assert [r["status"] for r in stage_jobs(root)].count("submit_rejected") == 2
+    assert any("attempt 1 rejected by CANFAR (HTTP 500" in e["reason"] and "automatic retry" in e["reason"]
+               for e in events(root) if e["eb"] == "rej")
+
+
+def test_a_4xx_stage_refusal_is_not_retried(tmp_path):
+    sdm = sdm_in(tmp_path)
+    cfg, root = project(tmp_path, [{"eb": "rej", "path": str(sdm), "mode": "ok", "sleep_s": 1}],
+                        grace_s=600, auto_retry=2)
+    controller(cfg, root, "--reject-create", "rej=403")
+    st = state(root, "rej")
+    assert st["stage"] == "AWAITING_DECISION" and st["failure_class"] == "rejected"
+    assert st["stage_attempt"] == 1 and "HTTP 403" in st["detail"]
+
+
 def test_expired_stage_record_is_verified_from_the_manifest(tmp_path):
     sdm = sdm_in(tmp_path)
     cfg, root = project(tmp_path, [{"eb": "gone", "path": str(sdm), "stage_sleep_s": 2, "mode": "ok",

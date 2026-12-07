@@ -13,6 +13,18 @@ from .store import iso, now, parse_iso, read_json, write_json
 
 LIVE = {"Pending", "Running", "Terminating"}
 TERMINAL = {"Succeeded", "Completed", "Failed", "Error"}
+# Gateway answers: the request may have reached Skaha and the session may exist, so they count as an
+# unconfirmed create (wait grace_s, then adopt by name), not as a refusal.
+GATEWAY_STATUSES = {502, 503, 504}
+
+
+class CreateRejected(Exception):
+    """CANFAR answered a session create with an HTTP error: no session was created."""
+
+    def __init__(self, status: int, message: str = ""):
+        self.status = int(status)
+        self.message = " ".join((message or "").split())[:500]
+        super().__init__(f"HTTP {self.status}: {self.message}" if self.message else f"HTTP {self.status}")
 
 
 class CanfarBackend:
@@ -26,8 +38,20 @@ class CanfarBackend:
         return self._s.fetch(kind="headless")
 
     def create(self, name, image, cmd, args, env, cores=None, ram=None) -> list[str]:
-        return self._s.create(name=name, image=image, kind="headless", cmd=cmd, args=args,
-                              env=env, cores=cores, ram=ram)
+        """One POST, as Session.create makes it. Session.create (client 1.3.5) logs an HTTP error and
+        returns [], which looks like a lost response; this raises CreateRejected instead, so the
+        controller can report the refusal without waiting grace_s. Gateway errors and transport
+        failures (timeout, dropped connection) still raise as they are: the session may exist."""
+        import httpx
+        from canfar.utils import build
+        payload = build.create_parameters(name, image, cores, ram, "headless", None, cmd, args, env, 1)[0]
+        try:
+            r = self._s.client.post(url="session", params=payload)
+        except httpx.HTTPStatusError as e:     # canfar's response hook has read the body already
+            if e.response.status_code in GATEWAY_STATUSES:
+                raise
+            raise CreateRejected(e.response.status_code, e.response.text) from e
+        return [r.text.rstrip("\r\n")]
 
     def info(self, sid):
         return self._s.info([sid])

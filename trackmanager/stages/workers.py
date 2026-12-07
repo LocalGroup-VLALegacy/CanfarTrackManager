@@ -7,7 +7,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..backend import LIVE, TERMINAL
+from ..backend import LIVE, TERMINAL, CreateRejected
 from ..store import age_s, create_json, iso, log, read_json, write_json
 
 
@@ -31,6 +31,25 @@ OOM_FRACTION = 0.7      # a killed worker whose last memory sample reached this 
 #                         (the real kill of 2026-11-22 was last sampled at 0.76: samples lag the final allocation)
 
 
+def rejection(att):
+    """(HTTP status, message) when CANFAR refused this attempt's create, else None."""
+    e = (att or {}).get("create_error")
+    if not (att or {}).get("rejected") or not isinstance(e, dict):
+        return None
+    return int(e["status"]), e.get("message") or ""
+
+
+def rejection_detail(att) -> str:
+    status, msg = rejection(att)
+    return f"rejected by CANFAR (HTTP {status}: {msg[:200]})" if msg else f"rejected by CANFAR (HTTP {status})"
+
+
+def rejection_is_final(att, prev) -> bool:
+    """A refusal that a retry would only repeat: any 4xx, or the same answer the previous attempt got."""
+    r = rejection(att)
+    return r is not None and (400 <= r[0] < 500 or rejection(prev) == r)
+
+
 def peak_anon(a: Attempt):
     """The worker's last sampled peak of anonymous memory, if it keeps one (calibrate_worker.sh does)."""
     try:
@@ -46,6 +65,8 @@ def classify(status, run, platform_text, peak_anon_bytes=None, ram_gb=None):
     session log just stops, the status is plain Failed) and no run.json, because the kill is
     SIGKILL. So `oom` is inferred: no exit code was recorded, and the worker's own last memory
     sample reached OOM_FRACTION of what it asked for. The text match stays for platforms that do say it."""
+    if status == "rejected":    # CANFAR refused the create (rejection_detail has its answer)
+        return "rejected"
     text = (platform_text or "").lower()
     if run and run.get("exit_code") == 0:
         return "no_output"
@@ -117,7 +138,11 @@ def reconcile(ctl, st, a: Attempt, verify):
         save_platform(ctl, a.logs, att, sess["id"])
         att["platform_status"] = status
     if status is None:
-        if att.get("last_status") is None and (age_s(att["requested_at"]) or 0) < ctl.cfg.controller.grace_s:
+        if att.get("rejected"):
+            # CANFAR refused the create. This listing was fetched after the submit (one cycle on) and
+            # holds no session of this name, so there is nothing to wait for.
+            att["platform_status"] = "rejected"
+        elif att.get("last_status") is None and (age_s(att["requested_at"]) or 0) < ctl.cfg.controller.grace_s:
             return  # never listed yet: create() may be accepted but not visible
         att["platform_status"] = att.get("platform_status") or "missing"
     att["last_status"] = status or "missing"
@@ -140,16 +165,25 @@ def submit_session(ctl, a: Attempt, att, env):
     """Call backend.create for an attempt whose file is written; record the ids and a job row."""
     rq = att["request"]
     try:
+        if a.eb in ctl.reject_create:   # test hook (--reject-create): CANFAR refuses every create
+            raise CreateRejected(ctl.reject_create[a.eb], "simulated refusal")
         ids = ctl.backend.create(att["name"], rq["image"], rq["cmd"], rq["args"], env, rq["cores"], rq["ram"])
         if a.eb in ctl.lose_response:
             log(f"{a.eb}: simulating a lost create() response (discarding {ids})")
             ctl.lose_response.discard(a.eb)
             ids = []
+    except CreateRejected as e:
+        att["create_error"] = {"status": e.status, "message": e.message}
+        att["rejected"] = True
+        ids = []
     except Exception as e:
         att["create_error"] = repr(e)
         ids = []
     att["ids"] = ids or None
     att["created_at"] = iso()
     write_json(a.path, att)
-    a.job_row(ctl, att, status="submitted" if ids else "submit_unconfirmed",
-              cores=rq["cores"], ram=rq["ram"], image=rq["image"])
+    if att.get("rejected"):
+        log(f"{a.eb}: {a.path.parent.name}/{a.path.name} {rejection_detail(att)}")
+        ctl.event(a.eb, a.stage, a.stage, f"attempt {a.attempt} {rejection_detail(att)}")
+    a.job_row(ctl, att, status="submitted" if ids else "submit_rejected" if att.get("rejected")
+              else "submit_unconfirmed", cores=rq["cores"], ram=rq["ram"], image=rq["image"])

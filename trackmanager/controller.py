@@ -118,7 +118,7 @@ def cert_info():
 class Controller:
     def __init__(self, cfg: projconfig.ProjectConfig, root: Path, backend, me: str, lose_response=(),
                  config_path: str | None = None, backend_kind: str = "canfar", owner: str | None = None,
-                 new_owner: bool = False):
+                 new_owner: bool = False, reject_create: dict | None = None):
         self.cfg = cfg
         self.owner = owner or run_owner()
         self.new_owner = new_owner
@@ -126,6 +126,7 @@ class Controller:
         self.backend = backend
         self.me = me
         self.lose_response = set(lose_response)
+        self.reject_create = dict(reject_create or {})
         self.config_path = config_path
         self.backend_kind = backend_kind
         self.tag = re.sub(r"[^a-z0-9]", "", self.r.path.name.lower())[:10] or "run"
@@ -631,6 +632,8 @@ def main(argv=None):
     p.add_argument("--backend", choices=["canfar", "fake"], default="canfar")
     p.add_argument("--max-cycles", type=int, default=0, help="stop after N cycles (0 = until all settle)")
     p.add_argument("--lose-response", default="", help="comma-separated EBs whose create() response is discarded")
+    p.add_argument("--reject-create", default="",
+                   help="comma-separated EB=STATUS: every create() for that EB is refused with HTTP STATUS")
     p.add_argument("--new-owner", action="store_true",
                    help="allow this account to take over a run root whose controller ran under another "
                         "account (only when no worker is running)")
@@ -648,8 +651,9 @@ def main(argv=None):
     sid = os.environ.get("skaha_sessionid", "nosession")
     me = sid if os.environ.get("TM_HEADLESS") else f"{sid}-local{os.getpid()}"
     backend = make_backend(a.backend, root)
+    reject = {eb: int(code) for eb, code in (e.rsplit("=", 1) for e in a.reject_create.split(",") if e)}
     ctl = Controller(cfg, root, backend, me, [e for e in a.lose_response.split(",") if e],
-                     cfg.path, a.backend, new_owner=a.new_owner)
+                     cfg.path, a.backend, new_owner=a.new_owner, reject_create=reject)
     ctl.prepare_code()
     ctl.acquire_lease()
     ctl.event("-", "controller", "start", json.dumps(

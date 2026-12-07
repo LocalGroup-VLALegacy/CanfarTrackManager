@@ -75,6 +75,15 @@ def test_kill_and_restart_does_not_resubmit(tmp_path):
     assert len(submissions(root)) == 1, "the restart must reconcile, not resubmit"
 
 
+def test_a_refused_calibrate_create_goes_to_the_operator_with_canfars_answer(tmp_path):
+    cfg, root = setup(tmp_path, [{"eb": "rej", "mode": "ok", "sleep_s": 1}], grace_s=600)
+    controller(cfg, root, "--reject-create", "rej=403")
+    assert stages(root) == {"rej": "AWAITING_DECISION"}
+    st = read_json(root / "state" / "rej.json")
+    assert st["failure_class"] == "rejected" and st["attempt"] == 1
+    assert "iteration 1 attempt 1 rejected by CANFAR (HTTP 403: simulated refusal)" in st["detail"]
+
+
 def test_lost_create_response_is_adopted_by_name(tmp_path):
     cfg, root = setup(tmp_path, [{"eb": "lost", "mode": "ok", "sleep_s": 3}])
     controller(cfg, root, "--lose-response", "lost")
