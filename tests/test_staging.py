@@ -5,6 +5,7 @@ Each test runs the controller as a subprocess, as in test_fake_backend.py. Track
 staging verifies."""
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -140,6 +141,31 @@ def test_orphan_stage_sessions_take_a_stage_slot_not_a_calibrate_slot():
     assert name(c, "EB-1", 3, 1) == "tmrun-eb-1-i3-a1"
     assert Controller.worker_kind("tmrun-eb-1-stage-a2") == "stage"
     assert Controller.worker_kind("tmrun-eb-1-i3-a1") == "calibrate"
+
+
+def test_session_names_fit_and_stay_unique():
+    """Names keep their -stage-aK / -iN-aK suffix, end in a letter or digit, stay within
+    SESSION_NAME_MAX, and differ across attempts and EBs. 26A-247...61268.7007256713 once came out
+    as '...-7007256713-' (the [:60] cut landed on a separator) and Skaha refused it with HTTP 500."""
+    from trackmanager.controller import SESSION_NAME_MAX
+    ebs = ["26A-247.sb50751322.eb51114646.61268.7007256713",
+           "26A-247.sb50838706.eb51114896.61268.88192383102",
+           "26A-247.sb50841616.eb51140724.61274.70923997685"]
+    dns = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
+    for prefix in ("tm", "p" * 20):
+        c = type("C", (), {"prefix": prefix, "tag": "vvingsproc"})()
+        seen = set()
+        for eb in ebs:
+            runs = [(None, k, f"-stage-a{k}", "stage") for k in (1, 2, 3)]
+            runs += [(n, k, f"-i{n}-a{k}", "calibrate") for n in (1, 2) for k in (1, 2, 3)]
+            for n, k, suffix, kind in runs:
+                name = Controller.session_name(c, eb, n, k)
+                assert len(name) <= SESSION_NAME_MAX, name
+                assert dns.match(name), name
+                assert name.startswith(f"{prefix}vvingsproc-") and name.endswith(suffix), name
+                assert Controller.worker_kind(name) == kind
+                assert name not in seen
+                seen.add(name)
 
 
 def test_kill_the_controller_during_staging_and_restart_does_not_resubmit(tmp_path):

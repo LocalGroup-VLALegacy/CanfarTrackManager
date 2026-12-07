@@ -59,6 +59,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import getpass
+import hashlib
 import json
 import os
 import platform
@@ -80,6 +81,9 @@ from .backend import LIVE, make_backend
 from .store import Root, age_s, append_jsonl, iso, log, read_json, read_jsonl, write_json
 
 REPO = Path(__file__).resolve().parent.parent
+# Longest session name submitted. 60-character names run on Skaha; a name must also end in a
+# letter or digit (a trailing "-" makes session create answer HTTP 500).
+SESSION_NAME_MAX = 60
 # What the cycle does for a track, by (stage, activity) or by stage. Submitting is separate:
 # queued tracks of a worker stage go through SUBMITTERS once the scheduler admits them.
 # STAGING goes through stages/staging.py: fetch_raw (pasted NRAO link) or stage_local (M6).
@@ -261,9 +265,18 @@ class Controller:
 
     def session_name(self, eb, n, k):
         """<prefix><run tag>-<eb>-i<iteration>-a<attempt> for a calibrate attempt; staging (n is
-        None) has no iteration: <prefix><run tag>-<eb>-stage-a<attempt>."""
-        clean = re.sub(r"[^a-z0-9-]", "-", eb.lower()).strip("-")
-        return f"{self.prefix}{self.tag}-{clean}-{'stage' if n is None else f'i{n}'}-a{k}"[:60]
+        None) has no iteration: <prefix><run tag>-<eb>-stage-a<attempt>. An <eb> part too long for
+        SESSION_NAME_MAX is cut and ends in a 6-character hash of the full EB name, so names stay
+        unique per EB and attempt and keep the suffix worker_kind reads."""
+        clean = re.sub(r"[^a-z0-9]+", "-", eb.lower()).strip("-")
+        head = f"{self.prefix}{self.tag}-"
+        tail = f"-{'stage' if n is None else f'i{n}'}-a{k}"
+        room = SESSION_NAME_MAX - len(head) - len(tail)
+        if len(clean) > room:
+            h = hashlib.sha1(eb.encode()).hexdigest()[:6]
+            keep = clean[:max(room - 7, 0)].rstrip("-")
+            clean = f"{keep}-{h}" if keep else h
+        return head + clean + tail
 
     @staticmethod
     def worker_kind(name):

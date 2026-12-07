@@ -387,6 +387,8 @@ class ProjectConfig:
         need(self.project.root or str(self.root) != ".", "project.root is required (or pass --root)")
         need(re.fullmatch(r"[A-Za-z0-9]+", self.project.session_prefix or ""),
              "project.session_prefix must be letters and digits")
+        need(len(self.project.session_prefix or "") <= 20,
+             "project.session_prefix must be at most 20 characters")
         for where, cc in (("project.code", self.project.code), ("pipeline.code", self.pipeline.code)):
             need(isinstance(cc, CodeCfg) and (cc.repo is None or (isinstance(cc.repo, str) and cc.repo)),
                  f"{where}.repo must be a git URL or a directory")
