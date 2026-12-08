@@ -65,7 +65,7 @@ def test_app_builds_and_sends_actions(tmp_path):
     assert set(d.tracks.value["eb"]) == set(EBS)
     assert len(d.needs.value) == len(RunView(r).needs_you())
     d.eb_select.value = "fail"
-    assert d.action.options == ["retry", "skip", "needs_manual", "hold"]
+    assert d.action.options == ["retry", "skip", "needs_manual", "purge", "hold"]
     d.action.value = "retry"
     d.notes.value = "fixed the cfg"
     d.send()
