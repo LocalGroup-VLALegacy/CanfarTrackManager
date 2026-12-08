@@ -31,6 +31,12 @@ def lim(quota=None, free=0, factor=F):
     (st("a", S.AWAITING_DECISION, reason="skip_candidate"), 0),
     (st("a", S.AWAITING_DATA), 0),
     (st("a", S.SKIPPED), 0),
+    # purged work dirs: a failed run then holds only its raw/; an abandoned staged track keeps raw/
+    (st("a", S.AWAITING_DECISION, reason="failed", failed_from=S.CALIBRATING, failed_activity=S.RUNNING,
+        work_purged="t"), 100),
+    (st("a", S.NEEDS_MANUAL, sdm_bytes=100e9), 100),
+    (st("a", S.SKIPPED, sdm_bytes=100e9), 100),
+    (st("a", S.SKIPPED, sdm_bytes=100e9, raw_purged="t"), 0),
 ])
 def test_what_a_track_holds_by_phase(state, held):
     assert disk.held_gb(state, disk.size_gb(state), F) == pytest.approx(held)

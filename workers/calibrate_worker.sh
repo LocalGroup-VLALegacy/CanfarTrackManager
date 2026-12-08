@@ -21,8 +21,9 @@
 #   tracks/<EB>/iter_<n>/result.json
 # After result.json, work/ is deleted (full MS, calibrators MSs, caltables, flagversions,
 # pipeline-* dir: ~6.5x the SDM) along with work/products dirs that failed attempts left aside,
-# unless TRIM_WORK=0. CASA's own log files are copied to logs/attempt_<k>/ first. A failed
-# attempt keeps its work/ for diagnosis (the next attempt moves it aside, a verified one deletes it).
+# unless TRIM_WORK=0. CASA's own log files are copied to logs/attempt_<k>/ first, on failure too.
+# A failed attempt keeps its work/ for diagnosis: the controller copies a diag/ bundle into
+# logs/attempt_<k>/ and deletes work/ before the next attempt starts (retention.py).
 #
 # Env from the controller: TM_ROOT, EB, ITERATION, ATTEMPT. From config (worker.env):
 #   CASA_HOME   CASA install (bin/casa runs the pipeline, bin/python3 runs QAPlotter). Required.
@@ -68,6 +69,7 @@ finish() {
     local code=$1
     [[ -n $SAMPLER_PID ]] && kill "$SAMPLER_PID" 2>/dev/null
     sample_once
+    [[ $code != 0 && -n ${WORK:-} ]] && cp -p "$WORK"/casa-*.log "$LOGDIR/" 2>/dev/null
     local cg_peak; cg_peak=$(cat /sys/fs/cgroup/memory.peak 2>/dev/null || echo null)
     local steps=""; for k in "${!STEP_S[@]}"; do steps+="\"$k\": ${STEP_S[$k]}, "; done
     printf '{\n "eb": "%s", "iteration": %s, "attempt": %s, "session": "%s", "started": "%s", "ended": "%s",\n "exit_code": %s, "wall_s": %s, "step_s": {%s},\n "peak_anon_bytes": %s, "peak_cgroup_bytes": %s, "peak_workdir_bytes": %s,\n "sdm_bytes": %s, "sdm_mode": "%s", "casa": "%s"\n}\n' \

@@ -7,7 +7,7 @@ import pwd
 import re
 from pathlib import Path
 
-from . import reopen, review
+from . import reopen, retention, review
 from . import states
 from .states import REVIEW_ACTIONS
 from .store import Root, create_json, iso, log, read_json, write_json
@@ -16,7 +16,7 @@ EB_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
 def write_decision(root, eb: str, action: str, by: str | None = None, iteration: int | None = None,
-                   notes: str = "", inputs: dict | None = None) -> Path:
+                   notes: str = "", inputs: dict | None = None, raw: bool = False) -> Path:
     """Drop one operator/reviewer decision into inbox/decisions/ (never overwrites; the controller
     applies it on its next cycle). Used by trackmanager.decide and the dashboard."""
     if not EB_RE.fullmatch(eb or ""):
@@ -25,6 +25,8 @@ def write_decision(root, eb: str, action: str, by: str | None = None, iteration:
         raise ValueError(f"unknown action {action!r} (one of {', '.join(states.ACTIONS)})")
     if inputs and action != "restart":
         raise ValueError("flag and refant inputs go with action restart")
+    if raw and action != "purge":
+        raise ValueError("raw goes with action purge")
     lists = [set(re.split(r"[\s,]+", (inputs or {}).get(f, ""))) - {""} for f in ("refant_ignore.txt", "refant_keep.txt")]
     if both := sorted(lists[0] & lists[1]):
         raise ValueError(f"{','.join(both)} both avoided and kept as refant")
@@ -37,6 +39,8 @@ def write_decision(root, eb: str, action: str, by: str | None = None, iteration:
         d["notes"] = notes
     if action == "restart":
         d["inputs"] = dict(inputs or {})
+    if raw:
+        d["raw"] = True
     stem = f"{eb}.{d['ts'].replace(':', '')}"
     for n in range(100):
         path = r.inbox / f"{stem}{f'-{n}' if n else ''}.json"
@@ -100,6 +104,8 @@ def apply(ctl):
                 result = f"ignored: include applies only to skip candidates, not {st.get('reason')!r}"
         elif st and action == "skip" and st["stage"] in (states.AWAITING_DECISION, states.AWAITING_DATA):
             ctl.set_stage(st, states.SKIPPED, None, f"operator skip ({d.get('by', '?')})")
+            if ctl.retention("purge_on_decision"):
+                retention.purge(ctl, st, why=f"operator skip ({d.get('by', '?')})")
             result = "applied"
         elif st and action == "requested" and st["stage"] == states.AWAITING_DATA:
             again = st.get("request_state") == "requested"
@@ -111,7 +117,15 @@ def apply(ctl):
         elif st and action == "needs_manual" and st["stage"] == states.AWAITING_DECISION:
             ctl.set_stage(st, states.NEEDS_MANUAL, None, f"operator: needs manual work ({d.get('by', '?')}"
                           + (f": {d['notes']})" if d.get("notes") else ")"))
+            if ctl.retention("purge_on_decision"):
+                retention.purge(ctl, st, why=f"operator needs_manual ({d.get('by', '?')})")
             result = "applied"
+        elif st and action == "purge" and states.purgeable(st):
+            if d.get("raw") and st["stage"] not in (states.NEEDS_MANUAL, states.SKIPPED):
+                result = f"ignored: raw is purged only in NEEDS_MANUAL or SKIPPED, not {st['stage']}"
+            else:
+                result = retention.purge(ctl, st, raw=bool(d.get("raw")),
+                                         why=f"operator purge ({d.get('by', '?')})")
         elif st and action == "reopen":
             result = reopen.apply(ctl, st, d)
         elif st and action in ("hold", "release"):

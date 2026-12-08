@@ -14,7 +14,9 @@ phase it is in (plan §3.2 quota model, IC10 ratios):
     CALIBRATING, running/publishing  disk_factor x S raw + workdir (+ earlier iterations' products)
     AWAITING_REVIEW, PROMOTING       (1 + SPLIT + PRODUCTS x iteration) x S   raw + splits + products
     DONE                             (KEPT + PRODUCTS x iteration) x S        target splits + products
-    AWAITING_DECISION                the phase it failed in (a failed run keeps its workdir)
+    AWAITING_DECISION                the phase it failed in (a failed run keeps its workdir;
+                                     S once an operator purged it)
+    NEEDS_MANUAL, SKIPPED            S while a staged raw/ is kept (work dirs are purged), else 0
     anything else                    0
 
 A track that is queued is admitted if what it would hold once started, minus what it holds now,
@@ -99,7 +101,8 @@ def held_gb(st: dict, size: float | None, factor: float, started: bool = False,
     if stage == S.STAGING:
         return (size if (activity == S.RUNNING or started) else 0.0) + size * earlier + kept
     if stage == S.CALIBRATING:
-        if activity in (S.RUNNING, S.PUBLISHING) or started:
+        purged = st["stage"] == S.AWAITING_DECISION and st.get("work_purged")
+        if (activity in (S.RUNNING, S.PUBLISHING) and not purged) or started:
             return size * (factor + earlier) + kept
         return size * (1 + earlier) + kept
     if stage in (S.AWAITING_REVIEW, S.PROMOTING):
@@ -107,6 +110,8 @@ def held_gb(st: dict, size: float | None, factor: float, started: bool = False,
     if stage == S.DONE:
         n = st.get("completed_iteration") or n
         return size * (kept_split + PRODUCTS_FACTOR * n) + kept
+    if stage in (S.NEEDS_MANUAL, S.SKIPPED) and st.get("sdm_bytes") and not st.get("raw_purged"):
+        return size * (1 + earlier) + kept   # its work dirs are purged; the staged raw/ stays
     return 0.0
 
 

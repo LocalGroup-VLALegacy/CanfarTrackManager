@@ -199,6 +199,8 @@ class ControllerCfg:
 class RetentionCfg:
     trim_work: bool = True
     drop_prev_iter_work: bool = True
+    keep_failed_work: bool = True          # the latest failed attempt keeps work/ until the next starts
+    purge_on_decision: bool = True         # skip / needs_manual delete work/ (raw/ is kept)
     keep_raw_after_done: bool = False
     keep_calibrator_splits: bool = False   # false: only the target splits move to science_dir at DONE
     science_dir: str = "science"

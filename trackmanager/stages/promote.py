@@ -1,6 +1,5 @@
 """PROMOTING: move the approved iteration out of the track database (plan §3.2 Retention)."""
 from __future__ import annotations
-import os
 import re
 import shutil
 from pathlib import Path
@@ -42,13 +41,7 @@ def manifest_info(ctl, eb):
 CALIBRATOR_SPLIT = "split_calibrators"   # *.ms.split_calibrators: the pipeline's calibrator-only splits
 
 
-def tree_bytes(path: Path) -> int:
-    """Bytes under path (CephFS rbytes when available, else a walk)."""
-    try:
-        return int(os.getxattr(str(path), "ceph.dir.rbytes"))
-    except (OSError, ValueError, AttributeError):
-        return sum(f.stat().st_size for f in path.rglob("*") if f.is_file() and not f.is_symlink()) \
-            if path.is_dir() else path.stat().st_size
+tree_bytes = retention.tree_bytes
 
 
 def drop_calibrator_splits(ctl, st, splits_dir: Path):

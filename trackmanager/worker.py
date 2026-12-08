@@ -127,6 +127,19 @@ def main():
             say(f"working {i + 1}/{steps}")
 
         if mode == "fail" or (mode == "fail_first" and attempt == 1):
+            # like a CASA run that died part way: raw staged, a work/ with logs and a partial weblog
+            raw = track / "raw"
+            if not (raw / "sdm.txt").exists():
+                raw.mkdir(parents=True, exist_ok=True)
+                (raw / "sdm.txt").write_text(f"placeholder raw data for {eb}\n")
+            work = idir / "work"
+            (work / "pipeline-x" / "html").mkdir(parents=True, exist_ok=True)
+            (work / "pipeline-x" / "html" / "index.html").write_text(f"partial weblog, attempt {attempt}\n")
+            (work / "pipeline-x.context").write_text("context\n")
+            (work / f"casa-a{attempt}.log").write_text(f"CASA log of attempt {attempt}\n")
+            (work / "intermediate.ms").write_text("full MS, caltables, ...\n")
+            if not (work / "sdm").exists():
+                (work / "sdm").symlink_to(raw)  # as SDM_MODE=link
             say("simulated failure")
             code = 1
         elif mode == "no_result":
