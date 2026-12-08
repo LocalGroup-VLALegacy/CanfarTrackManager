@@ -33,6 +33,9 @@ def submit(ctl, st):
     ctl.r.inputs(eb, n).mkdir(parents=True, exist_ok=True)
     if k == 1 and n > 1:
         retention.drop_previous_work(ctl, eb, n - 1)
+    if k > 1:  # keep only the latest failure: its diagnostics are in logs/attempt_<k-1>/diag/
+        retention.drop_failed_work(ctl, st, f"iter_{n}: attempt {k} replaces attempt {k - 1}")
+    st.pop("work_purged", None)  # this attempt makes a new work/ (disk model)
     res = ctl.cfg.resources(spec)
     env = {"TM_ROOT": str(ctl.r.path), "EB": eb, "ITERATION": str(n), "ATTEMPT": str(k),
            "MODE": spec.get("mode", "ok"), "SLEEP_S": str(spec.get("sleep_s", 60)),
@@ -87,6 +90,9 @@ def verify(ctl, st, att):
     att["outcome"] = fclass
     write_json(ctl.r.attempt(eb, n, k), att)
     ctl.job_row(eb, n, k, att, status="failed_verification", failure_class=fclass, **common)
+    retention.save_failure_diagnostics(ctl, eb, n, k)
+    if not ctl.retention("keep_failed_work"):
+        retention.drop_failed_work(ctl, st, f"iter_{n} attempt {k} failed (keep_failed_work false)")
     if workers.rejection(att):   # CANFAR refused the create: no worker ran
         detail = workers.rejection_detail(att)
         if k <= ctl.cfg.controller.auto_retry \

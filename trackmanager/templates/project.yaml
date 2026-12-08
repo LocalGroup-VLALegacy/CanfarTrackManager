@@ -111,6 +111,8 @@ controller:
 retention:
   trim_work: true
   drop_prev_iter_work: true
+  keep_failed_work: true                    # the latest failed work/ stays until the next attempt starts
+  purge_on_decision: true                   # skip / needs_manual delete work dirs (raw/ stays)
   keep_raw_after_done: false
   keep_calibrator_splits: false             # false: only the target splits are kept at DONE
   science_dir: calibrated/science

@@ -50,8 +50,10 @@ CONTROLLER, OPERATOR, REVIEWER = "controller", "operator", "reviewer"
 REVIEW_ACTIONS = ("pass", "restart", "manual_review", "help_requested")
 INPUT_FILES = ("manual_flagging.txt", "refant_ignore.txt", "refant_keep.txt")  # what a restart may carry
 # Operator actions (inbox/decisions; trackmanager/decide.py and the dashboard write them).
+# requested: the SDM was requested at NRAO (starts the stale-request clock). purge: delete a failed or
+# abandoned track's work dirs now (with raw, its raw/ too; retention.purge).
 OPERATOR_ACTIONS = ("retry", "recheck", "include", "skip", "needs_manual", "hold", "release", "reopen",
-                    "requested")  # requested: the SDM was requested at NRAO (starts the stale-request clock)
+                    "requested", "purge")
 ACTIONS = OPERATOR_ACTIONS + REVIEW_ACTIONS
 
 
@@ -158,6 +160,12 @@ def initial_stage(cfg=None, spec=None) -> tuple[str, str | None]:
     return CALIBRATING, QUEUED
 
 
+def purgeable(st: dict) -> bool:
+    """Tracks whose intermediate data an operator may delete: failed runs and abandoned tracks."""
+    return (st.get("stage") == AWAITING_DECISION and st.get("reason") == "failed") \
+        or st.get("stage") in (NEEDS_MANUAL, SKIPPED)
+
+
 def actions_for(st: dict, verdicts: bool = True) -> list[str]:
     """The inbox actions the controller will apply to this track now (the guards of inbox.apply
     and review.apply, kept equal by tests/test_actions.py). `verdicts=False` leaves out the
@@ -172,12 +180,16 @@ def actions_for(st: dict, verdicts: bool = True) -> list[str]:
         if reason == "skip_candidate":
             out.append("include")
         out += ["skip", "needs_manual"]
+        if reason == "failed":
+            out.append("purge")
     elif stage == AWAITING_DATA:
         out += ["requested", "skip"]  # requested again resets the clock (a re-request)
     elif stage == AWAITING_REVIEW and verdicts:
         out += list(REVIEW_ACTIONS)
     elif stage == DONE:
         out.append("reopen")
+    elif stage in (NEEDS_MANUAL, SKIPPED):
+        out.append("purge")
     if st.get("hold"):
         out.append("release")
     elif stage not in TERMINAL:

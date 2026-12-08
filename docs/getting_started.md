@@ -190,6 +190,8 @@ Resources and capacity in `project.yaml`. Settings marked ↻ are re-read every 
 | `controller.auto_retry` | automatic retries of a failed attempt before the operator decides |
 | `retention.keep_calibrator_splits` | `false` (default): only the target splits are kept at DONE |
 | `retention.keep_raw_after_done` | `false` (default): the SDM is deleted at DONE |
+| `retention.keep_failed_work` | `true` (default): a failed attempt's `work/` stays until the next attempt starts; `false` deletes it at once. CASA logs and the partial weblog are kept in `logs/attempt_<k>/diag/` either way |
+| `retention.purge_on_decision` | `true` (default): `skip` and `needs_manual` delete the track's work dirs (raw data stays). `decide --action purge [--raw]` does it on demand |
 
 A track waits in its queue (`blocked_by` in `status`) when a limit or the disk gate stops it.
 

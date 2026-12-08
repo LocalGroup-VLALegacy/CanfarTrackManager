@@ -192,7 +192,7 @@ honours a `setfacl` **write** grant; so far only read grants are verified.
 - **Flags**: Restart only: the manual flag commands for the next iteration, one per line, in the pipeline's manual_flagging.txt format. Leave empty to rerun without manual flags.
 - **Refant**: Restart only: antennas the pipeline must not choose as reference antenna, comma separated (ea26,ea10).
 - **Refant keep**: Restart only: the only antennas the pipeline may use as reference antenna, in order of preference (ea07,ea05). Overrides the avoid list; an antenna in both is refused.
-- **Send**: Write the decision to inbox/decisions/. Actions that are hard to undo (skip, needs_manual, reopen, pass, restart) ask for a second press on Confirm.
+- **Send**: Write the decision to inbox/decisions/. Actions that are hard to undo (skip, needs_manual, purge, reopen, pass, restart) ask for a second press on Confirm.
 - **Confirm**: Send the decision you selected. Press only if the track and action above are right.
 - **Link**: Shown while the track waits for data, or after its download failed (an expired link): paste the download link from NRAO's email. One NRAO request can cover several EBs, and its link then holds all of them: every EB in the link that is waiting for data starts, not only this one (the link must hold this EB). It is hidden as you type and kept only where the controller's account can read it (secrets/links/); the dashboard, logs and status page show only its host and a short hash. The controller starts (or resumes) the downloads on its next cycle.
 - **Send link**: Read what the link holds (its SHA1SUMS or folder listings at NRAO), say which EBs it starts, and write it to inbox/links/ for the controller (https, an NRAO host). Not sent when it holds no EB waiting for data, or the server refuses it (expired). Each EB downloads only its own SDM, checked against the link's SHA1SUMS. A failed download with a new link is retried; files already downloaded are kept and not fetched again.
@@ -247,8 +247,9 @@ honours a `setfacl` **write** grant; so far only read grants are verified.
 - `recheck`: Run preflight again after fixing the pipeline cfgs.
 - `include`: Calibrate a skip candidate anyway (short, tiny or calibrators-only EB).
 - `requested`: Record that you requested this track's SDM at NRAO. Starts the stale-request clock; send it again after a re-request (e.g. an expired link) to restart the clock. No stage change.
-- `skip`: Stop working on this track for good (stage SKIPPED). Asks for confirmation.
-- `needs_manual`: Hand the track over to work outside the workflow (stage NEEDS_MANUAL); the controller stops acting on it. Asks for confirmation.
+- `skip`: Stop working on this track for good (stage SKIPPED). Deletes its work dirs; raw data, products and logs stay. Asks for confirmation.
+- `needs_manual`: Hand the track over to work outside the workflow (stage NEEDS_MANUAL); the controller stops acting on it. Deletes its work dirs (copy the failed MS first if you need it); raw data, products and logs stay. Asks for confirmation.
+- `purge`: Delete a failed or abandoned track's work dirs now (the failed MS and caltables); CASA logs and the partial weblog stay in logs/attempt_<k>/diag/. To delete the raw data too: python -m trackmanager.decide --action purge --raw. Asks for confirmation.
 - `hold`: Stop the controller from submitting new sessions for this track (a running session is not stopped).
 - `release`: Lift a hold (operator or reviewer hold).
 - `reopen`: Run a finished (DONE) track again as the next iteration: its promoted splits are renamed aside, the raw data is staged again, and the run uses the track's current flags. Asks for confirmation.

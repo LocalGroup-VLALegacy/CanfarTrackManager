@@ -32,7 +32,7 @@ from .model import RunView, tail
 
 REPO = Path(__file__).resolve().parents[2]
 
-CONFIRM = {"skip", "needs_manual", "reopen", "pass", "restart"}
+CONFIRM = {"skip", "needs_manual", "purge", "reopen", "pass", "restart"}
 TRACK_COLS = ["eb", "stage", "activity", "progress", "iteration", "attempt", "hold", "config", "target", "queue_position",
               "blocked_by", "failure_class", "updated", "detail"]
 JOB_COLS = ["key", "eb", "kind", "config", "iteration", "attempt", "status", "outcome", "submitted", "ended",

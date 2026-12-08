@@ -31,8 +31,13 @@ tracks/<EB>/iter_<n>/attempt_<k>.json.
 Retention (project.yaml "retention"; plan §3.2, retention.py):
   trim_work (default true)       after a verified run, delete iter_<n>/work/ (full MS, caltables,
                                  intermediate tables) and stale work dirs of failed attempts;
-                                 only splits/, products/, inputs/ and logs/ stay. A failed
-                                 attempt's work/ is kept for diagnosis until a later attempt verifies.
+                                 only splits/, products/, inputs/ and logs/ stay.
+  keep_failed_work (true)        a failed attempt keeps its work/ for diagnosis until the next
+                                 attempt starts (false: deleted at once). Either way its CASA logs,
+                                 context and partial weblog are first copied to logs/attempt_<k>/diag/.
+                                 Each cycle, *.stale.* dirs of settled tracks are deleted.
+  purge_on_decision (true)       skip and needs_manual delete the track's work dirs (raw/ is kept).
+                                 The operator action "purge" does it on demand (--raw: raw/ too).
   drop_prev_iter_work (true)     when iteration n+1 starts, delete iteration n's splits/ (and work/).
   science_dir                    where PROMOTING moves the approved iteration's splits:
                                  <science_dir>/<EB>/ (default <root>/science; relative paths are
@@ -73,7 +78,7 @@ from pathlib import Path
 from . import access, archive
 from . import code as codever
 from . import config as projconfig
-from . import disk, inbox, links, qa, scheduler, sheets_bridge
+from . import disk, inbox, links, qa, retention, scheduler, sheets_bridge
 from . import jobs as joblog
 from . import states as S
 from .stages import calibrate, discover, promote, qa_publish, stage_local, staging
@@ -412,6 +417,7 @@ class Controller:
             handler = HANDLERS.get((st["stage"], st.get("activity"))) or HANDLERS.get(st["stage"])
             if handler:
                 handler(self, st)
+            retention.sweep(self, st)  # earlier attempts' work dirs; an abandoned track's work/
         self.schedule(states)
         self.write_summaries(states)
         if self.bridge:

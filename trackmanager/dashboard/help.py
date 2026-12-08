@@ -60,8 +60,8 @@ PARTS = {
     "refant": "Restart only: antennas the pipeline must not choose as reference antenna, comma separated (ea26,ea10).",
     "refant_keep": "Restart only: the only antennas the pipeline may use as reference antenna, in order of "
                    "preference (ea07,ea05). Overrides the avoid list; an antenna in both is refused.",
-    "send": "Write the decision to inbox/decisions/. Actions that are hard to undo (skip, needs_manual, reopen, "
-            "pass, restart) ask for a second press on Confirm.",
+    "send": "Write the decision to inbox/decisions/. Actions that are hard to undo (skip, needs_manual, purge, "
+            "reopen, pass, restart) ask for a second press on Confirm.",
     "confirm": "Send the decision you selected. Press only if the track and action above are right.",
     "link": "Shown while the track waits for data, or after its download failed (an expired link): paste the "
             "download link from NRAO's email. One NRAO request can cover several EBs, and its link then holds "
@@ -212,9 +212,14 @@ ACTIONS = {
     "include": "Calibrate a skip candidate anyway (short, tiny or calibrators-only EB).",
     "requested": "Record that you requested this track's SDM at NRAO. Starts the stale-request clock; send it "
                  "again after a re-request (e.g. an expired link) to restart the clock. No stage change.",
-    "skip": "Stop working on this track for good (stage SKIPPED). Asks for confirmation.",
+    "skip": "Stop working on this track for good (stage SKIPPED). Deletes its work dirs; raw data, products "
+            "and logs stay. Asks for confirmation.",
     "needs_manual": "Hand the track over to work outside the workflow (stage NEEDS_MANUAL); the controller stops "
-                    "acting on it. Asks for confirmation.",
+                    "acting on it. Deletes its work dirs (copy the failed MS first if you need it); raw data, "
+                    "products and logs stay. Asks for confirmation.",
+    "purge": "Delete a failed or abandoned track's work dirs now (the failed MS and caltables); CASA logs and "
+             "the partial weblog stay in logs/attempt_<k>/diag/. To delete the raw data too: "
+             "python -m trackmanager.decide --action purge --raw. Asks for confirmation.",
     "hold": "Stop the controller from submitting new sessions for this track (a running session is not stopped).",
     "release": "Lift a hold (operator or reviewer hold).",
     "reopen": "Run a finished (DONE) track again as the next iteration: its promoted splits are renamed aside, "
