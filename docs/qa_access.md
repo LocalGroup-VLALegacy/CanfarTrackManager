@@ -29,7 +29,7 @@ must start after joining.
 ## Check it with a reviewer account (needs a second CADC account in the group)
 
 1. While logged in at https://www.canfar.net, the reviewer opens
-   `https://ws-uv.canfar.net/arc/files/projects/VVINGS/calibrated/products/index.html`. Expected:
+   `https://ws-uv.canfar.net/arc/files/projects/<space>/<name>/calibrated/products/index.html`. Expected:
    the page opens with no further login.
 2. They open a track's QA page and an interactive plot from it.
 3. They try `.../arc/files/projects/VVINGS/vla-calib/<run>/state/summary.json` (or any file outside

@@ -142,8 +142,8 @@ it failed in. Queued tracks show `queue_position` and `blocked_by` in `state/<EB
 | `pipeline.resources` | `default` and `by_config` (array config) cores and RAM |
 | `pipeline.worker`, `pipeline.env` | what a worker session runs; extra environment for every track |
 | `project.session_prefix` | session-name prefix (default `tm`; letters and digits, at most 20); also marks this project's workers when counting slots |
-| `retention` | `trim_work`, `drop_prev_iter_work`, `keep_failed_work`, `purge_on_decision` (all default `true`), `keep_raw_after_done` and `keep_calibrator_splits` (both `false`), `science_dir` (default `<root>/science`) |
-| `qa` | `products_dir` (default `<root>/products`), `group` (read-only reviewer group, see `docs/qa_access.md`), `url_base` (ARC files service) |
+| `retention` | `trim_work`, `drop_prev_iter_work`, `keep_failed_work`, `purge_on_decision` (all default `true`), `keep_raw_after_done` and `keep_calibrator_splits` (both `false`), `science_dir` (default `<root>/calibrated/science`) |
+| `qa` | `products_dir` (default `<root>/calibrated/products`), `group` (read-only reviewer group, see `docs/qa_access.md`), `url_base` (ARC files service) |
 | `project.vla_project_codes`, `inputs` | VLA project codes to sync; `source` (`nrao_link` or `arc_path`) and `eb_list` (`archive`, or `file:<csv>` as an allow-list) |
 | `archive` | `tap_url` (`https://…/tap`, or `file://<csv[.gz]>` for fixtures), `poll_h`, `bands_ghz`, `include_ebs` / `exclude_ebs` (SDM name or EB id), `min_duration_min`, `size_calibration`; `cones` is accepted but not used yet |
 | `sheets` | `enabled`, `tracker_id`, `flagbook_id`, `credentials` (service-account key, mode 600), `editors` (humans who may edit protected ranges), `links.qa_guide` / `flag_rows_help`, `drop_done_tabs_after_d`, `protection_check_cycles`; setup in `docs/sheets_setup.md`. With sheets on, the controller runs until every track is terminal |

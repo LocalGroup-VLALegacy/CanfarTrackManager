@@ -112,12 +112,12 @@ It exits 1 while any EB fails preflight. Fix the cfgs and rerun until it exits 0
 Keep the spreadsheet locale English (`en_US` or `en_CA`).
 
 ## 7. QA pages for reviewers
-Set `qa.products_dir` (e.g. `/arc/projects/<space>/calibrated/products`) and `qa.group`. Then,
-in a session started after you joined the group:
+Set `qa.group` (`qa.products_dir` defaults to `<root>/calibrated/products`). Then, in a session
+started after you joined the group:
 ```bash
-G=<space>-QA; QA=/arc/projects/<space>/calibrated/products
+G=<space>-QA; ROOT=/arc/projects/<space>/<name>; QA=$ROOT/calibrated/products
 mkdir -p "$QA"
-setfacl -m g:$G:--x /arc/projects/<space> /arc/projects/<space>/calibrated   # traverse only
+setfacl -m g:$G:--x /arc/projects/<space> $ROOT $ROOT/calibrated   # traverse only
 setfacl -m g:$G:rX "$QA" && setfacl -d -m g:$G:rX "$QA"
 ```
 The controller grants the group read on every new QA folder itself.
@@ -205,5 +205,5 @@ A track waits in its queue (`blocked_by` in `status`) when a limit or the disk g
 | `<root>/tracks/<EB>/` | the track database: frozen flag inputs, attempt records, logs, review records. Raw data (`raw/`) is deleted at DONE |
 | `<root>/state/`, `jobs/`, `events.jsonl` | track states, the job log, every transition |
 
-`science_dir` defaults to `<root>/science` and `products_dir` to `<root>/products`. Set them in
-`retention.science_dir` and `qa.products_dir`, e.g. under `/arc/projects/<space>/calibrated/`.
+`science_dir` defaults to `<root>/calibrated/science` and `products_dir` to
+`<root>/calibrated/products`. Change them with `retention.science_dir` and `qa.products_dir`.
