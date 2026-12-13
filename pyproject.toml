@@ -15,6 +15,7 @@ canfar = ["canfar==1.6.0"]          # the real scheduler backend; needs python>=
 preview = ["openpyxl"]              # local .xlsx preview of the sheet template
 dashboard = ["panel>=1.4", "pandas"] # the operator dashboard app (already in skaha/astroml and skaha/base-notebook)
 test = ["pytest", "openpyxl"]
+qa-review = ["numpy", "pandas", "openpyxl", "pyarrow"]  # trackmanager.qa_review: flag/RFI corpus, reference bundle
 
 [tool.setuptools.packages.find]
 include = ["trackmanager*"]

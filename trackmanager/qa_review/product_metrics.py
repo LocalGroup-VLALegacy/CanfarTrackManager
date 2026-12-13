@@ -1,0 +1,661 @@
+"""Numbers from one set of pipeline products (a products folder, or the products tar), for review.
+
+`compute(src)` -> a JSON-able dict, one section per product. Every section carries `status`:
+COMPLETE, PARTIAL (some inputs missing or unreadable) or UNAVAILABLE (none): a check that could
+not run is never reported as a clean one. The module measures and does not judge: thresholds live
+in docs/qa_review/thresholds.yaml and guidelines.md.
+
+Sections:
+  inventory    which expected products are present
+  aqua         pipeline_aquareport.xml: per-stage QA scores, applycal flagged fractions
+  weblog       weblog.tgz stage pages: title, QA scores and reasons, notifications, tables
+  manual_flags manual_flagging.txt rows, and whether each fits this track's SPW setup
+  spw          spw_definitions.npy (the exact per-SPW frequencies)
+  delays, bandpass, gains   final caltables (final_caltable_txt/): per-antenna statistics and
+               robust z-scores against the array
+  spectra      calibrator and target amp-vs-channel (scan_plots_txt/*_amp_chan.txt): narrow
+               spikes above the local median, in MHz; HI-window spikes on targets are kept apart
+               (`possible_line`), since M31/M33 HI emission is real
+  time         amp-vs-time per field: outlier integrations, as CASA time ranges
+  antennas     calibrator amp per antenna (amp_ant1): antennas off the array median
+  uvresid      calibrator residual amplitude vs uv distance: scatter and outlier baselines
+  weights      visibility weight outliers after statwt (ReductionPipeline's
+               products/weight_outliers.json: infinite and >100-sigma weights per SPW and scan, and the
+               "hub" antenna of each scan); UNAVAILABLE for products made before that check existed
+  casa_logs    SEVERE / WARN counts and known failure signatures
+
+Tarballs are read in place (tarfile seeks over the members it skips); FITS images are never read.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import io
+import json
+import re
+import tarfile
+import xml.etree.ElementTree as ET
+from collections import Counter, defaultdict
+from pathlib import Path
+
+from . import flag_corpus as fc
+from .spw_freq import intervals, load_spw_definitions, table_from_spw_definitions
+
+TXT_COLS = ["x", "y", "chan", "scan", "field", "ant1", "ant2", "ant1name", "ant2name", "time", "freq",
+            "spw", "corr", "obs"]
+MJD0 = dt.datetime(1858, 11, 17)
+EXPECTED = ["pipeline_aquareport.xml", "weblog.tgz", "manual_flagging.txt", "spw_definitions.npy",
+            "casa_pipescript.py", "final_caltable_txt/", "scan_plots_txt/", "uvresid_plots/",
+            "quicklook_imaging/", "weight_outliers.json"]
+LOG_SIGNATURES = {
+    "no_unflagged_data": r"[Nn]o unflagged data|Found no unflagged|All data.*flagged|entirely flagged",
+    "insufficient_antennas": r"[Ii]nsufficient unflagged antennas|too few antennas",
+    "fluxscale_failure": r"fluxscale.*(fail|error|exception)|[Nn]o flux density.*determined",
+    "solve_failure": r"(gaincal|bandpass).*(fail|exception)|[Ss]olution.*failed",
+    "exception": r"raised an exception|Traceback",
+    "memory": r"MemoryError|[Oo]ut of memory|std::bad_alloc",
+    "missing_file": r"[Nn]o such file|not found",
+}
+# CASA's flagcmd raises this when no unapplied commands exist; harmless, listed to be ignored.
+BENIGN_SEVERE = [r"There are no unapplied flags in the input"]
+
+
+def mjds_to_casa(t: float) -> str:
+    return (MJD0 + dt.timedelta(seconds=float(t))).strftime("%Y/%m/%d/%H:%M:%S")
+
+
+# ---- access to a products folder or tar ---------------------------------------------------------
+class Products:
+    """Uniform read access to `products/` inside a folder or a tar. Names are relative to products/."""
+
+    def __init__(self, src):
+        self.src = Path(src)
+        self.tar = None
+        self.members: dict[str, object] = {}
+        if self.src.is_dir():
+            base = self.src / "products" if (self.src / "products").is_dir() else self.src
+            self.base = base
+            for p in base.rglob("*"):
+                if p.is_file():
+                    self.members[str(p.relative_to(base))] = p
+        else:
+            self.tar = tarfile.open(self.src, "r:")
+            for m in self.tar:          # headers only: the data of skipped members is seeked over
+                if m.isfile():
+                    name = m.name.split("products/", 1)[-1] if "products/" in m.name else m.name
+                    self.members[name] = m
+
+    def names(self, prefix="", suffix=""):
+        return sorted(n for n in self.members if n.startswith(prefix) and n.endswith(suffix))
+
+    def has(self, name):
+        return name in self.members or any(n.startswith(name) for n in self.members) if name.endswith("/") \
+            else name in self.members
+
+    def read(self, name) -> bytes:
+        m = self.members[name]
+        if self.tar is None:
+            return Path(m).read_bytes()
+        return self.tar.extractfile(m).read()
+
+    def text(self, name) -> str:
+        return self.read(name).decode(errors="replace")
+
+    def close(self):
+        if self.tar is not None:
+            self.tar.close()
+
+
+def read_txt(text: str):
+    """A plotms text export -> DataFrame (TXT_COLS)."""
+    import pandas as pd
+    df = pd.read_csv(io.StringIO(text), sep=r"\s+", comment="#", header=None, names=TXT_COLS,
+                     engine="c", dtype={"ant1name": str, "ant2name": str, "corr": str})
+    return df
+
+
+def _status(n_ok: int, n_total: int) -> str:
+    if n_total == 0 or n_ok == 0:
+        return "UNAVAILABLE"
+    return "COMPLETE" if n_ok == n_total else "PARTIAL"
+
+
+def _robust_z(values: dict) -> dict:
+    """{key: robust z of value against the others} (median / 1.4826*MAD)."""
+    import numpy as np
+    keys = list(values)
+    v = np.array([values[k] for k in keys], float)
+    ok = np.isfinite(v)
+    if ok.sum() < 4:
+        return {k: None for k in keys}
+    med = np.median(v[ok])
+    mad = 1.4826 * np.median(np.abs(v[ok] - med)) or 1e-12
+    return {k: (None if not np.isfinite(x) else round(float((x - med) / mad), 2)) for k, x in zip(keys, v)}
+
+
+def _ant(name: str) -> str:
+    return str(name).split("@")[0]
+
+
+# ---- sections ------------------------------------------------------------------------------------
+def aqua(p: Products) -> dict:
+    if not p.has("pipeline_aquareport.xml"):
+        return {"status": "UNAVAILABLE"}
+    root = ET.fromstring(p.read("pipeline_aquareport.xml"))
+    stages, metrics = [], []
+    for st in root.find("QaPerStage") or []:
+        score = st.get("Score")
+        stages.append({"n": int(st.get("Number")), "task": st.get("Name"),
+                       "score": None if score in (None, "None", "Undefined") else float(score)})
+        for m in st.findall("Metric"):
+            metrics.append({"stage": int(st.get("Number")), "task": st.get("Name"), "name": m.get("Name"),
+                            "value": m.get("Value"), "score": m.get("QaScore"), "message": m.get("QaMessage")})
+    summ = root.find("QaSummary")
+    get = lambda k: summ.findtext(k) if summ is not None else None
+    m = re.search(r"newly flagged.*?for a total of ([0-9.]+)%", " ".join(x["message"] or "" for x in metrics))
+    return {"status": "COMPLETE", "casa_version": get("CasaVersion"), "pipeline_version": get("PipelineVersion"),
+            "processing_time": get("ProcessingTime"), "stages": stages, "metrics": metrics,
+            "target_total_flagged_pct": float(m.group(1)) if m else None,
+            "min_stage_score": min((s["score"] for s in stages if s["score"] is not None), default=None)}
+
+
+_TAG = re.compile(r"<[^>]+>")
+
+
+def _clean(s: str) -> str:
+    import html
+    return re.sub(r"\s+", " ", html.unescape(_TAG.sub(" ", s))).strip()
+
+
+def weblog(p: Products, max_rows: int = 40) -> dict:
+    """Per stage page: number, title, QA scores and reasons, notifications, tables."""
+    import warnings
+
+    import pandas as pd
+    if not p.has("weblog.tgz"):
+        return {"status": "UNAVAILABLE"}
+    out = []
+    with tarfile.open(fileobj=io.BytesIO(p.read("weblog.tgz")), mode="r:gz") as tf:
+        for m in tf:
+            mm = re.search(r"/html/stage(\d+)/t2-4m_details\.html$", m.name)
+            if not mm or not m.isfile():
+                continue
+            s = tf.extractfile(m).read().decode(errors="replace")
+            title = _clean((re.search(r"<h1>(.*?)</h1>", s, re.S) or re.search(r"<title>(.*?)</title>", s, re.S) or [None, ""])[1])
+            qa = []
+            qa_part = s[s.find("Pipeline QA"):] if "Pipeline QA" in s else ""
+            for sc, reason in re.findall(r"<td[^>]*>\s*(-?[0-9]\.[0-9]+)\s*</td>\s*<td[^>]*>(.*?)</td>", qa_part, re.S):
+                qa.append({"score": float(sc), "reason": _clean(reason)[:400]})
+            notes = []
+            for kind, body in re.findall(r"<strong>\s*(Warning|Error|Attention|Info)!?\s*</strong>(.*?)</div>", s, re.S):
+                notes.append({"level": kind.lower(), "text": _clean(body)[:400]})
+            tables = []
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    for t in pd.read_html(io.StringIO(s)):
+                        t.columns = [" ".join(str(c) for c in (col if isinstance(col, tuple) else (col,))
+                                              if "Unnamed" not in str(c)).strip() for col in t.columns]
+                        tables.append({"columns": list(t.columns), "rows": t.head(max_rows).astype(str).values.tolist(),
+                                       "n_rows": len(t)})
+            except (ValueError, ImportError):
+                pass
+            num = int(mm.group(1))
+            out.append({"n": num, "title": re.sub(r"^\d+\.\s*", "", title), "page": f"weblog/html/stage{num}/t2-4m_details.html",
+                        "qa": qa, "notifications": notes, "tables": tables})
+    out.sort(key=lambda x: x["n"])
+    return {"status": "COMPLETE" if out else "UNAVAILABLE", "stages": out,
+            "n_warnings": sum(n["level"] in ("warning", "error") for st in out for n in st["notifications"])}
+
+
+def spw_section(p: Products) -> tuple[dict, dict | None]:
+    if not p.has("spw_definitions.npy"):
+        return {"status": "UNAVAILABLE"}, None
+    defs = load_spw_definitions(p.read("spw_definitions.npy"))
+    table, same = table_from_spw_definitions(defs)
+    return {"status": "COMPLETE", "ms_ids_equal_sdm_index": same,
+            "spws": [{"spw": k, "label": s["label"], "name": s["name"], "sdm_index": s["sdm_index"],
+                      "f0_hz": s["f0"], "df_hz": s["df"], "nchan": s["nchan"], "chan_khz": round(abs(s["df"]) / 1e3, 4),
+                      "lo_mhz": round(s.span_mhz[0], 4), "hi_mhz": round(s.span_mhz[1], 4)}
+                     for k, s in sorted(table.items())]}, table
+
+
+def manual_flags(p: Products, table: dict | None) -> dict:
+    if not p.has("manual_flagging.txt"):
+        return {"status": "UNAVAILABLE"}
+    rows = fc.parse_manual_flagging(p.text("manual_flagging.txt"))
+    out = []
+    for r in rows:
+        sel = fc.parse_spw(r["spw"])
+        fit = []
+        ivs = []
+        if table is not None and sel:
+            iv, fit = intervals(sel, table)
+            ivs = [[round(a, 4), round(b, 4)] for a, b, _, _ in iv]
+        out.append({"desc": r["desc"], "template": r["reviewer"] == "TEMPLATE" or "template" in r["desc"].lower(),
+                    "field": r["field"], "scan": r["scan"], "spw": r["spw"], "antenna": r["antenna"],
+                    "timerange": "~".join(x for x in (r["start"], r["end"]) if x), "corr": r["corr"],
+                    "mhz": ivs, "setup_problems": fit})
+    return {"status": "COMPLETE", "n_rows": len(out), "rows": out,
+            "n_rows_not_fitting_setup": sum(bool(r["setup_problems"]) for r in out)}
+
+
+def _caltable_files(p: Products, kind: str):
+    rx = re.compile(rf"final_caltable_txt/.*\.{kind}_(?:ant|spw)(\d+)\.txt$")
+    return [(n, int(rx.search(n).group(1))) for n in p.names("final_caltable_txt/") if rx.search(n)]
+
+
+def delays(p: Products) -> dict:
+    files = _caltable_files(p, r"finaldelay_freq_delay")
+    if not files:
+        return {"status": "UNAVAILABLE"}
+    per_ant, ok = {}, 0
+    for name, _ in files:
+        try:
+            d = read_txt(p.text(name))
+        except Exception:      # a malformed export: counted, not fatal
+            continue
+        ok += 1
+        if len(d):
+            per_ant[_ant(d.ant1name.iloc[0])] = float(d.y.abs().max())
+    z = _robust_z(per_ant)
+    return {"status": _status(ok, len(files)), "max_abs_delay_ns": {a: round(v, 3) for a, v in sorted(per_ant.items())},
+            "z": z, "array_max_ns": round(max(per_ant.values()), 3) if per_ant else None}
+
+
+def _running_median(y, w):
+    import pandas as pd
+    return pd.Series(y).rolling(w, center=True, min_periods=max(3, w // 3)).median().to_numpy()
+
+
+def _spikes(chan, freq_ghz, y, w=15, k=6.0, min_frac=0.05):
+    """Channels where y rises k robust sigmas above its running median (and by min_frac of it),
+    merged into ranges: [(c0, c1, f_lo_MHz, f_hi_MHz, peak_z)]."""
+    import numpy as np
+    order = np.argsort(chan)
+    chan, freq_ghz, y = np.asarray(chan)[order], np.asarray(freq_ghz)[order], np.asarray(y, float)[order]
+    if len(y) < 8:
+        return []
+    med = _running_median(y, min(w, max(5, len(y) // 4)))
+    resid = y - med
+    sig = 1.4826 * np.nanmedian(np.abs(resid - np.nanmedian(resid))) or 1e-12
+    z = resid / sig
+    hit = (z > k) & (resid > min_frac * np.abs(med))
+    out, cur = [], None
+    for i in np.where(hit)[0]:
+        if cur and chan[i] - cur[1] <= 1:
+            cur[1], cur[3], cur[4] = chan[i], freq_ghz[i], max(cur[4], z[i])
+        else:
+            if cur:
+                out.append(cur)
+            cur = [chan[i], chan[i], freq_ghz[i], freq_ghz[i], z[i]]
+    if cur:
+        out.append(cur)
+    return [(int(a), int(b), round(float(min(f, g)) * 1e3, 4), round(float(max(f, g)) * 1e3, 4), round(float(zz), 1))
+            for a, b, f, g, zz in out]
+
+
+def ranges(values) -> list[list[int]]:
+    """[0,1,2,5,6] -> [[0,2],[5,6]]"""
+    out = []
+    for v in sorted(int(x) for x in values):
+        if out and v == out[-1][1] + 1:
+            out[-1][1] = v
+        else:
+            out.append([v, v])
+    return out
+
+
+def bandpass(p: Products, table: dict | None) -> dict:
+    """Per SPW: antennas whose normalized BP amplitude departs from the array (median |ant/array-1|,
+    robust z), BP phase scatter per antenna, and channel spikes in the array-median amplitude."""
+    import numpy as np
+    files = _caltable_files(p, r"finalBPcal_freq_amp")
+    if not files:
+        return {"status": "UNAVAILABLE"}
+    res, ok = {}, 0
+    for name, spw in sorted(files, key=lambda x: x[1]):
+        try:
+            d = read_txt(p.text(name))
+        except Exception:
+            continue
+        ok += 1
+        d["ant"] = d.ant1name.map(_ant)
+        dev, phase_rms = {}, {}
+        spikes = []
+        for corr, g in d.groupby("corr"):
+            piv = g.pivot_table(index="chan", columns="ant", values="y", aggfunc="mean")
+            norm = piv / piv.median()
+            arr = norm.median(axis=1)
+            for ant in norm.columns:
+                v = float(np.nanmedian(np.abs(norm[ant] / arr - 1)))
+                dev[ant] = max(dev.get(ant, 0.0), v)
+            freq = g.groupby("chan").freq.first().reindex(arr.index).to_numpy()
+            spikes += [{"corr": str(corr), "chan": [a, b], "mhz": [lo, hi], "z": zz}
+                       for a, b, lo, hi, zz in _spikes(arr.index.to_numpy(), freq, arr.to_numpy())]
+        nchan_seen = int(d.chan.nunique())
+        nchan = table[spw]["nchan"] if table and spw in table else None
+        ph_name = name.replace("finalBPcal_freq_amp", "finalBPcal_freq_phase")
+        if p.has(ph_name):
+            try:
+                ph = read_txt(p.text(ph_name))
+                ph["ant"] = ph.ant1name.map(_ant)
+                for (ant, corr), g in ph.groupby(["ant", "corr"]):
+                    y = g.sort_values("chan").y.to_numpy()
+                    r = y - _running_median(y, 9)
+                    phase_rms[ant] = max(phase_rms.get(ant, 0.0), float(np.nanstd(r)))
+            except Exception:
+                pass
+        z = _robust_z(dev)
+        res[str(spw)] = {"n_ant": len(dev), "chan_unflagged": nchan_seen, "nchan": nchan,
+                         "frac_chan_flagged": round(1 - nchan_seen / nchan, 3) if nchan else None,
+                         "amp_dev": {a: round(v, 4) for a, v in sorted(dev.items())},
+                         "amp_dev_z": z, "phase_rms_deg": {a: round(v, 2) for a, v in sorted(phase_rms.items())},
+                         "phase_rms_z": _robust_z(phase_rms), "array_amp_spikes": spikes}
+    return {"status": _status(ok, len(files)), "spws": res}
+
+
+def _wrap(d):
+    import numpy as np
+    return (np.asarray(d) + 180) % 360 - 180
+
+
+def gains(p: Products) -> dict:
+    """Per antenna and gain table: phase scatter and largest jump (deg), amplitude scatter and
+    largest excursion (fraction); robust z against the array; worst times as CASA strings."""
+    import numpy as np
+    out = {}
+    for kind, quantity in (("finalphasegaincal_time_phase", "phase"), ("phaseshortgaincal_time_phase", "phase"),
+                           ("finalBPinitialgain_time_phase", "phase"), ("finalampgaincal_time_amp", "amp")):
+        files = _caltable_files(p, kind)
+        if not files:
+            out[kind] = {"status": "UNAVAILABLE"}
+            continue
+        stat, worst, ok = defaultdict(dict), {}, 0
+        for name, _ in files:
+            try:
+                d = read_txt(p.text(name))
+            except Exception:
+                continue
+            ok += 1
+            if not len(d):
+                continue
+            ant = _ant(d.ant1name.iloc[0])
+            for (spw, corr), g in d.groupby(["spw", "corr"]):
+                g = g.sort_values("x")
+                y = g.y.to_numpy(float)
+                if quantity == "phase":
+                    jump = np.abs(_wrap(np.diff(y))) if len(y) > 1 else np.array([0.0])
+                    scatter = float(np.std(_wrap(y - np.median(y))))
+                    big = float(jump.max())
+                    t = g.x.to_numpy()[1:][int(jump.argmax())] if len(y) > 1 else g.x.iloc[0]
+                else:
+                    rel = y / np.median(y) - 1 if np.median(y) else y * 0
+                    scatter = float(np.std(rel))
+                    big = float(np.abs(rel).max())
+                    t = g.x.to_numpy()[int(np.abs(rel).argmax())]
+                key = ant
+                if big > stat[key].get("max_step", -1):
+                    worst[key] = {"spw": int(spw), "corr": str(corr), "time": mjds_to_casa(t)}
+                stat[key]["scatter"] = max(stat[key].get("scatter", 0.0), scatter)
+                stat[key]["max_step"] = max(stat[key].get("max_step", 0.0), big)
+        sc = {a: v["scatter"] for a, v in stat.items()}
+        st = {a: v["max_step"] for a, v in stat.items()}
+        out[kind] = {"status": _status(ok, len(files)), "quantity": quantity,
+                     "scatter": {a: round(v, 4) for a, v in sorted(sc.items())}, "scatter_z": _robust_z(sc),
+                     "max_step": {a: round(v, 4) for a, v in sorted(st.items())}, "max_step_z": _robust_z(st),
+                     "worst": worst}
+    oks = [v["status"] for v in out.values()]
+    return {"status": "UNAVAILABLE" if all(s == "UNAVAILABLE" for s in oks) else
+            ("COMPLETE" if all(s == "COMPLETE" for s in oks) else "PARTIAL"), "tables": out}
+
+
+def _field_of(name: str, suffix: str) -> str:
+    return re.sub(rf"^scan_plots_txt/field_(.*)_{suffix}\.txt$", r"\1", name)
+
+
+def spectra(p: Products, table: dict | None) -> dict:
+    """Narrow spikes in each field's baseline- and time-averaged amp vs channel (RR, LL), per SPW."""
+    names = p.names("scan_plots_txt/", "_amp_chan.txt")
+    if not names:
+        return {"status": "UNAVAILABLE"}
+    labels = {k: s.get("label", "") for k, s in (table or {}).items()}
+    fields, ok = {}, 0
+    for name in names:
+        field = _field_of(name, "amp_chan")
+        try:
+            d = read_txt(p.text(name))
+        except Exception:
+            continue
+        ok += 1
+        role = fc.field_role(field)
+        d = d[d["corr"].isin(["RR", "LL"])]
+        found, coverage = [], {}
+        for (spw, corr), g in d.groupby(["spw", "corr"]):
+            g = g.groupby("chan").agg(y=("y", "mean"), freq=("freq", "first")).reset_index()
+            nchan = table[spw]["nchan"] if table and spw in table else None
+            coverage[str(spw)] = {"chan_present": int(len(g)), "nchan": nchan, "chan_ranges": ranges(g.chan)}
+            for a, b, lo, hi, z in _spikes(g.chan.to_numpy(), g.freq.to_numpy(), g.y.to_numpy()):
+                lab = labels.get(spw, "")
+                kind = "possible_line" if role == "target" and lab.upper().startswith("HI") else "spike"
+                found.append({"spw": int(spw), "label": lab, "corr": corr, "chan": [a, b], "mhz": [lo, hi],
+                              "z": z, "kind": kind})
+        fields[field] = {"role": role, "spikes": found, "coverage": coverage}
+    # Merge across fields: the same frequency in many fields is persistent RFI, not a one-off.
+    merged = defaultdict(lambda: {"fields": set(), "roles": set(), "z": 0.0, "mhz": [1e9, 0], "spw": None,
+                                  "chan": [1e9, -1], "kind": "spike"})
+    for f, v in fields.items():
+        for s in v["spikes"]:
+            key = (s["spw"], round(s["mhz"][0], 1))
+            m = merged[key]
+            m["fields"].add(f)
+            m["roles"].add(v["role"])
+            m["z"] = max(m["z"], s["z"])
+            m["mhz"] = [min(m["mhz"][0], s["mhz"][0]), max(m["mhz"][1], s["mhz"][1])]
+            m["chan"] = [min(m["chan"][0], s["chan"][0]), max(m["chan"][1], s["chan"][1])]
+            m["spw"], m["kind"], m["label"] = s["spw"], s["kind"], s["label"]
+    n_targets = sum(v["role"] == "target" for v in fields.values())
+    cands = sorted(({"spw": m["spw"], "label": m.get("label", ""), "chan": m["chan"], "mhz": m["mhz"],
+                     "n_fields": len(m["fields"]), "frac_target_fields": round(
+                         sum(fields[f]["role"] == "target" for f in m["fields"]) / n_targets, 3) if n_targets else None,
+                     "roles": sorted(m["roles"]), "max_z": m["z"], "kind": m["kind"],
+                     "example_fields": sorted(m["fields"])[:5]} for m in merged.values()),
+                   key=lambda c: (-c["n_fields"], -c["max_z"]))
+    return {"status": _status(ok, len(names)), "n_fields": len(fields), "n_target_fields": n_targets,
+            "candidates": cands, "fields": fields}
+
+
+def time_outliers(p: Products, k: float = 8.0) -> dict:
+    """Per field: integrations whose channel-averaged amplitude jumps k robust sigmas off the
+    field's running median (RR, LL), merged into CASA time ranges."""
+    import numpy as np
+    names = p.names("scan_plots_txt/", "_amp_time.txt")
+    if not names:
+        return {"status": "UNAVAILABLE"}
+    out, ok = {}, 0
+    for name in names:
+        field = _field_of(name, "amp_time")
+        try:
+            d = read_txt(p.text(name))
+        except Exception:
+            continue
+        ok += 1
+        d = d[d["corr"].isin(["RR", "LL"])]
+        events = []
+        for (spw, corr), g in d.groupby(["spw", "corr"]):
+            g = g.sort_values("x")
+            y = g.y.to_numpy(float)
+            if len(y) < 10:
+                continue
+            med = _running_median(y, 21)
+            r = y - med
+            sig = 1.4826 * np.median(np.abs(r - np.median(r))) or 1e-12
+            z = r / sig
+            for i in np.where(np.abs(z) > k)[0]:
+                events.append((float(g.x.iloc[i]), int(g.scan.iloc[i]), int(spw), str(corr), round(float(z[i]), 1)))
+        events.sort()
+        merged = []
+        for t, scan, spw, corr, z in events:
+            if merged and t - merged[-1]["t1"] <= 60 and scan == merged[-1]["scan"]:
+                m = merged[-1]
+                m["t1"], m["max_abs_z"] = t, max(m["max_abs_z"], abs(z))
+                m["spws"].add(spw)
+                m["corrs"].add(corr)
+            else:
+                merged.append({"t0": t, "t1": t, "scan": scan, "spws": {spw}, "corrs": {corr}, "max_abs_z": abs(z)})
+        out[field] = {"role": fc.field_role(field),
+                      "events": [{"start": mjds_to_casa(m["t0"]), "end": mjds_to_casa(m["t1"]), "scan": m["scan"],
+                                  "spws": sorted(m["spws"]), "corrs": sorted(m["corrs"]), "max_abs_z": m["max_abs_z"]}
+                                 for m in merged]}
+    return {"status": _status(ok, len(names)), "fields": out,
+            "n_events": sum(len(v["events"]) for v in out.values())}
+
+
+def antennas(p: Products) -> dict:
+    """Calibrators: each antenna's median amplitude (over its baselines, RR/LL) against the array."""
+    import numpy as np
+    names = [n for n in p.names("scan_plots_txt/", "_amp_ant1.txt") if fc.field_role(_field_of(n, "amp_ant1")) == "calibrator"]
+    if not names:
+        return {"status": "UNAVAILABLE"}
+    out, ok = {}, 0
+    for name in names:
+        try:
+            d = read_txt(p.text(name))
+        except Exception:
+            continue
+        ok += 1
+        d = d[d["corr"].isin(["RR", "LL"])]
+        long = []
+        for col in ("ant1name", "ant2name"):
+            long.append(d[[col, "y", "spw"]].rename(columns={col: "ant"}))
+        import pandas as pd
+        a = pd.concat(long)
+        a["ant"] = a.ant.map(_ant)
+        ratios = defaultdict(list)
+        for spw, g in a.groupby("spw"):
+            med = g.groupby("ant").y.median()
+            arr = float(med.median())
+            if arr:
+                for ant, v in (med / arr).items():
+                    ratios[ant].append(float(v))
+        rel = {ant: float(np.median(v)) for ant, v in ratios.items()}
+        z = _robust_z(rel)
+        out[_field_of(name, "amp_ant1")] = {"amp_rel_to_array": {k: round(v, 3) for k, v in sorted(rel.items())}, "z": z}
+    return {"status": _status(ok, len(names)), "fields": out}
+
+
+def uvresid(p: Products) -> dict:
+    """Calibrators: residual amplitude (data - model) vs uv distance; scatter relative to the
+    calibrator's amplitude, and the baselines with the largest residuals."""
+    import numpy as np
+    names = p.names("scan_plots_txt/", "_ampresid_uvwave.txt")
+    names = [n for n in names if fc.field_role(_field_of(n, "ampresid_uvwave")) == "calibrator"]
+    if not names:
+        return {"status": "UNAVAILABLE"}
+    out, ok = {}, 0
+    for name in names:
+        field = _field_of(name, "ampresid_uvwave")
+        try:
+            d = read_txt(p.text(name))
+            amp = read_txt(p.text(name.replace("_ampresid_uvwave", "_amp_uvdist"))) if p.has(
+                name.replace("_ampresid_uvwave", "_amp_uvdist")) else None
+        except Exception:
+            continue
+        ok += 1
+        d = d[d["corr"].isin(["RR", "LL"])]
+        level = float(amp[amp["corr"].isin(["RR", "LL"])].y.median()) if amp is not None and len(amp) else None
+        r = d.y.to_numpy(float)
+        scatter = float(1.4826 * np.median(np.abs(r - np.median(r))))
+        d = d.assign(absr=np.abs(r), bl=d.ant1name.map(_ant) + "&" + d.ant2name.map(_ant))
+        worst = d.groupby("bl").absr.median().sort_values(ascending=False).head(5)
+        out[field] = {"resid_scatter": round(scatter, 5), "amp_level": None if level is None else round(level, 5),
+                      "resid_scatter_frac": round(scatter / level, 4) if level else None,
+                      "worst_baselines": {k: round(float(v), 5) for k, v in worst.items()}}
+    return {"status": _status(ok, len(names)), "fields": out}
+
+
+def weights(p: Products) -> dict:
+    """products/weight_outliers.json, condensed: per SPW the counts and threshold, and per scan the
+    hub antennas (the suggested flags) and the other antennas on outlier baselines."""
+    if not p.has("weight_outliers.json"):
+        return {"status": "UNAVAILABLE", "reason": "no weight_outliers.json (products older than the check)"}
+    d = json.loads(p.text("weight_outliers.json"))
+    spws, hubs = {}, []
+    for spw, s in (d.get("spws") or {}).items():
+        spws[spw] = {k: s.get(k) for k in ("n_rows", "n_inf", "n_outliers", "median", "scaled_mad", "threshold",
+                                           "max_finite", "column")}
+        for cat in ("inf_weights", "finite_outliers"):
+            for scan, info in (s.get(cat) or {}).items():
+                for ant in info.get("hub", []):
+                    hubs.append({"spw": int(spw), "scan": int(scan), "antenna": ant, "kind": cat,
+                                 "fraction": info["hub_fractions"].get(ant), "n_rows": info.get("n_rows")})
+                if not info.get("hub"):
+                    hubs.append({"spw": int(spw), "scan": int(scan), "antenna": None, "kind": cat,
+                                 "others": info.get("all", [])[:8], "n_rows": info.get("n_rows")})
+    return {"status": "COMPLETE", "threshold_sigma": d.get("threshold_sigma"), "hub_threshold": d.get("hub_threshold"),
+            "spws": spws, "scan_antenna": hubs,
+            "n_inf": sum(v["n_inf"] or 0 for v in spws.values()),
+            "n_outliers": sum(v["n_outliers"] or 0 for v in spws.values())}
+
+
+def casa_logs(p: Products) -> dict:
+    names = p.names("", ".log")
+    names = [n for n in names if re.search(r"(^|/)casa-\d+-\d+\.log$", n)]
+    if not names:
+        return {"status": "UNAVAILABLE"}
+    sev, warn = Counter(), 0
+    sigs = Counter()
+    benign = 0
+    for n in names:
+        for line in p.text(n).splitlines():
+            if "\tSEVERE\t" in line:
+                msg = line.split("\t", 3)[-1][:240]
+                if any(re.search(b, msg) for b in BENIGN_SEVERE):
+                    benign += 1
+                    continue
+                sev[re.sub(r"\d+(\.\d+)?", "#", msg)] += 1
+                for k, rx in LOG_SIGNATURES.items():
+                    if re.search(rx, msg):
+                        sigs[k] += 1
+            elif "\tWARN\t" in line:
+                warn += 1
+    return {"status": "COMPLETE", "n_logs": len(names), "n_severe": sum(sev.values()), "n_severe_benign": benign,
+            "n_warn": warn, "signatures": dict(sigs), "top_severe": [{"message": m, "count": c} for m, c in sev.most_common(15)]}
+
+
+def compute(src, sections=None) -> dict:
+    """All sections for one products folder or tar."""
+    p = Products(src)
+    try:
+        name = Path(src).name
+        m = re.search(r"(\d\d[A-Z]-\d+\.sb\d+\.eb\d+\.\d+\.\d+)", name) or re.search(r"(\d\d[A-Z]-\d+\.sb\d+\.eb\d+\.\d+\.\d+)",
+                                                                                   " ".join(p.names()[:50]))
+        out = {"source": str(src), "sdm": m.group(1) if m else "",
+               "dtype": "speclines" if "speclines" in name else ("continuum" if "continuum" in name else ""),
+               "inventory": {e: p.has(e) for e in EXPECTED}}
+        spw_sec, table = spw_section(p)
+        steps = {"aqua": lambda: aqua(p), "weblog": lambda: weblog(p), "spw": lambda: spw_sec,
+                 "manual_flags": lambda: manual_flags(p, table), "delays": lambda: delays(p),
+                 "bandpass": lambda: bandpass(p, table), "gains": lambda: gains(p),
+                 "spectra": lambda: spectra(p, table), "time": lambda: time_outliers(p),
+                 "antennas": lambda: antennas(p), "uvresid": lambda: uvresid(p), "weights": lambda: weights(p),
+                 "casa_logs": lambda: casa_logs(p)}
+        for k, f in steps.items():
+            if sections and k not in sections:
+                continue
+            try:
+                out[k] = f()
+            except Exception as e:   # one broken product must not hide the others
+                out[k] = {"status": "UNAVAILABLE", "error": f"{type(e).__name__}: {e}"[:300]}
+        return out
+    finally:
+        p.close()
+
+
+def dumps(metrics: dict) -> str:
+    def default(o):
+        if isinstance(o, set):
+            return sorted(o)
+        if hasattr(o, "item"):
+            return o.item()
+        return str(o)
+    return json.dumps(metrics, indent=1, default=default)
