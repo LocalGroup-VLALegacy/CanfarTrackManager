@@ -4,8 +4,10 @@ import types
 
 import pytest
 
-httpx = pytest.importorskip("httpx")
+httpx2 = pytest.importorskip("httpx2")        # canfar 1.6.0's HTTP library
 pytest.importorskip("canfar")
+
+from canfar.sessions import Session  # noqa: E402
 
 from trackmanager.backend import CanfarBackend, CreateRejected  # noqa: E402
 from trackmanager.stages import workers  # noqa: E402
@@ -14,16 +16,19 @@ URL = "https://ws-uv.canfar.net/skaha/v1/session"
 
 
 def backend_with(post):
+    """The real Session.create over a stand-in for its HTTP client."""
+    class Stub(Session):
+        client = property(lambda self: types.SimpleNamespace(post=post))
     b = object.__new__(CanfarBackend)
-    b._s = types.SimpleNamespace(client=types.SimpleNamespace(post=post))
+    b._s = Stub.model_construct()
     return b
 
 
 def refuse(code, text=""):
-    def post(url, params):
-        req = httpx.Request("POST", URL)
-        raise httpx.HTTPStatusError(f"HTTP {code}", request=req,
-                                    response=httpx.Response(code, text=text, request=req))
+    def post(url, params, headers=None):
+        req = httpx2.Request("POST", URL)
+        raise httpx2.HTTPStatusError(f"HTTP {code}", request=req,
+                                     response=httpx2.Response(code, text=text, request=req))
     return post
 
 
@@ -35,13 +40,14 @@ def create(b):
 def test_an_accepted_create_returns_the_session_id_and_sends_one_headless_request():
     sent = []
 
-    def post(url, params):
+    def post(url, params, headers=None):
         sent.append((url, params))
-        return httpx.Response(200, text="abc123\n", request=httpx.Request("POST", URL))
+        return httpx2.Response(200, text="abc123\n", request=httpx2.Request("POST", URL))
     assert create(backend_with(post)) == ["abc123"]
     (url, params), = sent
     assert url == "session"
     assert ("name", "tmrun-eb-1-stage-a1") in params and ("type", "headless") in params
+    assert ("env", "EB=eb-1") in params
 
 
 @pytest.mark.parametrize("code", [400, 403, 500])
@@ -53,14 +59,14 @@ def test_an_http_refusal_raises_create_rejected_with_skahas_message(code):
 
 @pytest.mark.parametrize("code", [502, 503, 504])
 def test_a_gateway_error_is_not_a_refusal(code):
-    with pytest.raises(httpx.HTTPStatusError):
+    with pytest.raises(httpx2.HTTPStatusError):
         create(backend_with(refuse(code)))
 
 
 def test_a_timeout_is_not_a_refusal():
-    def post(url, params):
-        raise httpx.ConnectTimeout("timed out")
-    with pytest.raises(httpx.ConnectTimeout):
+    def post(url, params, headers=None):
+        raise httpx2.ConnectTimeout("timed out")
+    with pytest.raises(httpx2.ConnectTimeout):
         create(backend_with(post))
 
 
