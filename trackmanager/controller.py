@@ -40,18 +40,18 @@ Retention (project.yaml "retention"; plan §3.2, retention.py):
                                  The operator action "purge" does it on demand (--raw: raw/ too).
   drop_prev_iter_work (true)     when iteration n+1 starts, delete iteration n's splits/ (and work/).
   science_dir                    where PROMOTING moves the approved iteration's splits:
-                                 <science_dir>/<EB>/ (default <root>/science; relative paths are
+                                 <science_dir>/<EB>/ (default <root>/calibrated/science; relative paths are
                                  taken from the root).
   keep_raw_after_done (false)    PROMOTING deletes tracks/<EB>/raw/ unless this is true. Raw data
                                  stays on disk through every iteration until the track passes.
 
 QA products ("qa" in project.yaml; plan §5, qa.py): every iteration's products, QA pages included, are
-written straight to <products_dir>/<EB>/iter_<n>/ (default <root>/products), outside the track
+written straight to <products_dir>/<EB>/iter_<n>/ (default <root>/calibrated/products), outside the track
 database, so a reviewer's link never changes. COMPLETE marks the approved iteration
 (<EB>/approved.json) instead of moving anything. Reviewers read them in a browser through the
 ARC files service (url_base + the path after /arc). Each cycle the controller writes
 <products_dir>/index.html (all tracks) and <products_dir>/<EB>/index.html (all iterations).
-  products_dir   (default "products")
+  products_dir   (default "calibrated/products")
   group          CADC group given read access (POSIX ACL, shown as "Read" in Storage
                  Management) to each new QA folder; default none (owner and project group only)
   url_base       default https://ws-uv.canfar.net/arc/files

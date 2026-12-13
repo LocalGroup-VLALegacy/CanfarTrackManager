@@ -366,7 +366,7 @@ def test_provenance_cites_the_staged_raw_data_the_versions_and_the_image(tmp_pat
     decide(root, "p", "pass")
     controller(cfg, root)
     assert stages(root) == {"p": "DONE"}
-    prov = read_json(root / "science" / "p" / "provenance.json")
+    prov = read_json(root / "calibrated" / "science" / "p" / "provenance.json")
     assert (prov["casa_version"], prov["pipeline_version"], prov["reduction_pipeline_sha"]) == (
         "PIPELINE 6.6.6.18", "2025.1.0.37", "abc123")
     assert prov["image"] == "local" and prov["image_digest"] == digest
@@ -391,7 +391,7 @@ def test_raw_that_will_not_delete_keeps_the_track_in_promoting_then_asks_the_ope
         assert (st["stage"], st["failed_from"]) == ("AWAITING_DECISION", "PROMOTING")
         assert "could not be deleted" in st["detail"] and not st.get("raw_deleted_at")
         assert sum(e["to"] == "raw_delete_failed" for e in events(root)) == 5
-        assert (root / "science" / "p" / "provenance.json").exists()       # the rest of promotion is done
+        assert (root / "calibrated" / "science" / "p" / "provenance.json").exists()       # the rest of promotion is done
         stuck.chmod(0o700)
         decide(root, "p", "retry")
         controller(cfg, root)

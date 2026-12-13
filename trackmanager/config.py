@@ -145,7 +145,7 @@ class PipelineCfg:
 
 @dc.dataclass
 class QaCfg:
-    products_dir: str = "products"      # outside tracks/, so a reviewer's link never changes
+    products_dir: str = "calibrated/products"   # outside tracks/, so a reviewer's link never changes
     hosting: str = "local"
     group: str | None = None            # read-only CADC reviewer group
     url_base: str = "https://ws-uv.canfar.net/arc/files"
@@ -203,7 +203,7 @@ class RetentionCfg:
     purge_on_decision: bool = True         # skip / needs_manual delete work/ (raw/ is kept)
     keep_raw_after_done: bool = False
     keep_calibrator_splits: bool = False   # false: only the target splits move to science_dir at DONE
-    science_dir: str = "science"
+    science_dir: str = "calibrated/science"
 
 
 @dc.dataclass

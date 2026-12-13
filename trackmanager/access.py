@@ -59,6 +59,8 @@ def grants(cfg: projconfig.ProjectConfig) -> list[Grant]:
     for g in filter(None, (ops, view)):
         for parent in _parents(root, space) + [p for d in data_dirs if not _is_within(d, root) for p in _parents(d, space)]:
             out.append(Grant(parent, g, "--x", why="traverse only, to reach the run root / data folders"))
+    between = [p for d in data_dirs if _is_within(d, root) for p in _parents(d, root)
+               if p != root.resolve()]        # e.g. <root>/calibrated, which viewers have no entry on
     if ops:
         out.append(Grant(root, ops, "rwX", default=True, recursive=True,
                          why="operators: read everything, write inbox/decisions (and run the controller)"))
@@ -76,6 +78,8 @@ def grants(cfg: projconfig.ProjectConfig) -> list[Grant]:
         for name in MONITOR_FILES:
             out.append(Grant(root / name, view, "r--", why="viewers: monitoring files"))
         out.append(Grant(root / "config", view, "r-X", default=True, recursive=True, why="viewers: pipeline cfgs"))
+        for p in between:
+            out.append(Grant(p, view, "--x", why="viewers: traverse only, to reach the data folders"))
         for d in data_dirs:
             out.append(Grant(d, view, "r-X", default=True, recursive=True, why="viewers: QA pages and science splits"))
         out.append(Grant(root / "inbox", view, "", recursive=True, why="viewers never see decisions or links"))

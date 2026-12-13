@@ -471,7 +471,7 @@ def test_reopen_after_a_mistaken_complete_restages_and_uses_the_sheet(tmp_path):
     sh.flag_row(title, 7, Apply_Row=True, Issue_Description="RFI", SPW="7", Name_of_QA_person="R")
     sh.put(title, "M1", "COMPLETE")                         # meant RESTART
     until(cfg, root, fake, "r", lambda s: s["stage"] == "DONE")
-    assert not (root / "tracks" / "r" / "raw").exists() and (root / "science" / "r").is_dir()
+    assert not (root / "tracks" / "r" / "raw").exists() and (root / "calibrated" / "science" / "r").is_dir()
     decide(root, "r", "reopen")
     sh.flag_row(title, 8, Apply_Row=True, Issue_Description="more RFI", Scan="3", Name_of_QA_person="R")
     st = until(cfg, root, fake, "r", lambda s: s["iteration"] == 2 and s["stage"] == "AWAITING_REVIEW")
@@ -480,8 +480,8 @@ def test_reopen_after_a_mistaken_complete_restages_and_uses_the_sheet(tmp_path):
                          "mode='manual' scan='3' reason='[MANUAL] Issue: more RFI. Flagged by R'"]
     rec, = st["reopened"]
     assert rec["from_iteration"] == 1 and rec["completed_iteration"] == 1 and "completed_at" not in st
-    assert rec["superseded"]["science"].startswith(str(root / "science" / "r.superseded-"))
-    assert Path(rec["superseded"]["science"]).is_dir() and not (root / "science" / "r").exists()
+    assert rec["superseded"]["science"].startswith(str(root / "calibrated" / "science" / "r.superseded-"))
+    assert Path(rec["superseded"]["science"]).is_dir() and not (root / "calibrated" / "science" / "r").exists()
     assert rec["manifest_before"] and Path(rec["manifest_before"]).exists()
     assert read_json(root / "tracks" / "r" / "stage" / "manifest.json")["ok"] and st["stage_attempt"] == 2
     moves = {(e["from"], e["to"]) for e in read_jsonl(root / "events.jsonl")}

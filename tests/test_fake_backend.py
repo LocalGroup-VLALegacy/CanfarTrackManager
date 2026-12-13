@@ -269,7 +269,7 @@ def test_review_restart_then_pass(tmp_path):
     archived = {d["action"]: d["result"] for d in map(read_json, (root / "inbox" / "archive").glob("*.json"))}
     assert archived["restart"] == "applied" and archived["pass"].startswith("ignored: decision for iteration 1")
     i1 = root / "tracks" / "trk" / "iter_1"
-    qa1 = root / "products" / "trk" / "iter_1"
+    qa1 = root / "calibrated" / "products" / "trk" / "iter_1"
     assert (i1 / "output.txt").exists() and (qa1 / "index.html").exists()  # record kept
     assert not (i1 / "splits").exists() and not (i1 / "work").exists()  # replaced by iteration 2
     assert (root / "tracks" / "trk" / "raw" / "sdm.txt").exists()  # raw stays until the track passes
@@ -277,14 +277,14 @@ def test_review_restart_then_pass(tmp_path):
     controller(cfg, root)
     assert stages(root) == {"trk": "DONE"}
     assert read_json(i2 / "review.json")["verdict"] == "pass"
-    sci, prod = root / "science" / "trk", root / "products" / "trk" / "iter_2"
+    sci, prod = root / "calibrated" / "science" / "trk", root / "calibrated" / "products" / "trk" / "iter_2"
     assert (sci / "trk.ms.split" / "table.dat").read_text() == "split of trk, iteration 2\n"
     assert (prod / "index.html").read_text() == "QA for trk, iteration 2\n"  # never moved
     assert (prod / "inputs" / "manual_flagging.txt").read_text() == flags.read_text()
     assert read_json(prod.parent / "approved.json")["iteration"] == 2
-    home = (root / "products" / "index.html").read_text()
+    home = (root / "calibrated" / "products" / "index.html").read_text()
     assert 'href="trk/iter_2/index.html"' in home and 'href="trk/index.html"' in home
-    track_page = (root / "products" / "trk" / "index.html").read_text()
+    track_page = (root / "calibrated" / "products" / "trk" / "index.html").read_text()
     assert "iteration 2</a> (approved)" in track_page and "iteration 1</a> (restart)" in track_page
     prov = read_json(sci / "provenance.json")
     assert prov["iteration"] == 2 and prov["splits"] == ["trk.ms.split"]
@@ -353,7 +353,7 @@ def test_retention_trim_and_promotion_without_review(tmp_path):
 
 def test_promotion_conflict_waits_for_operator_and_resumes(tmp_path):
     cfg, root = setup(tmp_path, [{"eb": "c", "mode": "ok", "sleep_s": 1}])
-    clash = root / "science" / "c" / "c.ms.split"
+    clash = root / "calibrated" / "science" / "c" / "c.ms.split"
     clash.mkdir(parents=True)  # an older copy the operator must look at
     controller(cfg, root)
     st = read_json(root / "state" / "c.json")
@@ -366,7 +366,7 @@ def test_promotion_conflict_waits_for_operator_and_resumes(tmp_path):
     (root / "state" / "c.json").write_text(json.dumps(st))
     controller(cfg, root)
     assert stages(root) == {"c": "DONE"}
-    assert (root / "science" / "c" / "c.ms.split" / "table.dat").exists()
+    assert (root / "calibrated" / "science" / "c" / "c.ms.split" / "table.dat").exists()
     assert not (root / "tracks" / "c" / "raw").exists()
     assert len(submissions(root)) == 1  # promotion never resubmits
 
@@ -383,7 +383,7 @@ def test_qa_links_and_group_read(tmp_path):
     assert qa.qa_url(c, "/arc/projects/X/calibrated/products/eb1/iter_2/index.html") == \
         "https://ws-uv.canfar.net/arc/files/projects/X/calibrated/products/eb1/iter_2/index.html"
     assert qa.qa_url(c, tmp_path / "index.html") is None  # not on /arc: no browser link
-    assert qa.qa_dir(c, "eb1", 2) == tmp_path / "run" / "products" / "eb1" / "iter_2"
+    assert qa.qa_dir(c, "eb1", 2) == tmp_path / "run" / "calibrated" / "products" / "eb1" / "iter_2"
     if not sh.which("setfacl"):
         pytest.skip("no setfacl")
     qd = qa.qa_dir(c, "eb1", 2)

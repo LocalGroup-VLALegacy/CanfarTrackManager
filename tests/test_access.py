@@ -47,6 +47,16 @@ def test_plan_shape(tmp_path):
     assert g[("inbox/links", "ops")].perms == "rwX" and ("inbox/links", "view") not in g  # M6: links never to viewers
 
 
+def test_viewers_can_traverse_to_output_folders_inside_the_root(tmp_path):
+    """The default <root>/calibrated/{products,science}: viewers have no default entry on the root,
+    so the folder in between needs its own traverse grant."""
+    cfg = load(tmp_path, "ops", "view")
+    assert cfg.products_dir == cfg.root / "calibrated" / "products"
+    assert cfg.science_dir == cfg.root / "calibrated" / "science"
+    between = [x for x in access.grants(cfg) if x.path == cfg.root.resolve() / "calibrated"]
+    assert [(x.group, x.perms, x.recursive) for x in between] == [("view", "--x", False)]
+
+
 def test_viewers_group_must_differ_from_qa_and_operators(tmp_path):
     with pytest.raises(projconfig.ConfigError, match="viewers_group must differ from qa.group"):
         load(tmp_path, "ops", "rev", qa={"group": "rev"})

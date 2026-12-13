@@ -37,7 +37,7 @@ exit 0
 
 
 def with_qa_products(root, eb):
-    qd = root / "products" / eb / "iter_1"
+    qd = root / "calibrated" / "products" / eb / "iter_1"
     qd.mkdir(parents=True)
     (qd / "index.html").write_text("<html></html>")
 
@@ -72,7 +72,7 @@ def test_publish_that_keeps_failing_asks_the_operator_and_retry_republishes(tmp_
 
 def test_retry_of_a_failed_promotion_retries_promotion_not_calibration(tmp_path):
     cfg, root = make_project(tmp_path, [{"eb": "c", "mode": "ok", "sleep_s": 1}])
-    clash = root / "science" / "c" / "c.ms.split"
+    clash = root / "calibrated" / "science" / "c" / "c.ms.split"
     clash.mkdir(parents=True)
     controller(cfg, root)
     st = read_json(root / "state" / "c.json")
@@ -141,7 +141,7 @@ def test_promotion_keeps_only_target_splits(tmp_path):
                                         ])
     controller(cfg, root)
     assert stages(root) == {"t": "DONE"}
-    sci = root / "science" / "t"
+    sci = root / "calibrated" / "science" / "t"
     assert sorted(p.name for p in sci.iterdir()) == ["provenance.json", "t.ms.split"]
     prov = read_json(sci / "provenance.json")
     assert [g["name"] for g in prov["calibrator_splits_deleted"]] == ["t.ms.split_calibrators"]
@@ -154,5 +154,5 @@ def test_promotion_can_keep_calibrator_splits(tmp_path):
     cfg, root = make_project(tmp_path, [{"eb": "k", "mode": "ok", "sleep_s": 1, "env": {"CAL_SPLIT": "1"}}],
                              retention={"keep_calibrator_splits": True})
     controller(cfg, root)
-    assert sorted(p.name for p in (root / "science" / "k").iterdir()) == \
+    assert sorted(p.name for p in (root / "calibrated" / "science" / "k").iterdir()) == \
         ["k.ms.split", "k.ms.split_calibrators", "provenance.json"]
