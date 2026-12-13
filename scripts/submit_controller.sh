@@ -15,5 +15,8 @@ mkdir -p "$ROOT/controller"
 RUN=$(PYTHONPATH="$REPO" "${TM_PYTHON:-python3}" -m trackmanager.code "$CONFIG" controller --root "$ROOT")
 RUN=${RUN:-$REPO}
 NAME="tm-ctrl-$(basename "$ROOT" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9' | cut -c1-12)"
-canfar create headless "$IMAGE" --name "$NAME" -- bash "$RUN/scripts/run_controller.sh" "$CONFIG" "$ROOT" \
+# the pinned client, not the `canfar` on PATH: an older one cannot read a newer ~/.canfar/config.yaml
+source "$REPO/scripts/pydeps.sh"
+tm_pydeps "${TM_PYTHON:-python3}" "$CONFIG" canfar
+"${TM_PYTHON:-python3}" -c 'from canfar.cli.main import main; main()' create headless "$IMAGE" --name "$NAME" -- bash "$RUN/scripts/run_controller.sh" "$CONFIG" "$ROOT" \
     | tee -a "$ROOT/controller/submitted_sessions.txt"

@@ -28,7 +28,7 @@ class CreateRejected(Exception):
 
 
 class CanfarBackend:
-    """Thin wrapper over canfar.sessions.Session (Python API; client 1.3.5 has no -o json)."""
+    """Thin wrapper over canfar.sessions.Session (Python API, client 1.6.0)."""
 
     def __init__(self):
         from canfar.sessions import Session
@@ -38,20 +38,19 @@ class CanfarBackend:
         return self._s.fetch(kind="headless")
 
     def create(self, name, image, cmd, args, env, cores=None, ram=None) -> list[str]:
-        """One POST, as Session.create makes it. Session.create (client 1.3.5) logs an HTTP error and
-        returns [], which looks like a lost response; this raises CreateRejected instead, so the
-        controller can report the refusal without waiting grace_s. Gateway errors and transport
-        failures (timeout, dropped connection) still raise as they are: the session may exist."""
-        import httpx
-        from canfar.utils import build
-        payload = build.create_parameters(name, image, cores, ram, "headless", None, cmd, args, env, 1)[0]
+        """One headless session. By default Session.create logs an HTTP error and returns [], which
+        looks like a lost response; errors="raise" keeps the error, so that a refusal becomes
+        CreateRejected and the controller can report it without waiting grace_s. Gateway errors and
+        transport failures (timeout, dropped connection) raise as they are: the session may exist."""
+        import httpx2
+        from canfar.exceptions.session import SessionRequestError
         try:
-            r = self._s.client.post(url="session", params=payload)
-        except httpx.HTTPStatusError as e:     # canfar's response hook has read the body already
-            if e.response.status_code in GATEWAY_STATUSES:
-                raise
-            raise CreateRejected(e.response.status_code, e.response.text) from e
-        return [r.text.rstrip("\r\n")]
+            return self._s.create(name, image, cores, ram, "headless", None, cmd, args, env, errors="raise")
+        except SessionRequestError as e:
+            err = e.errors[1]      # keyed by replica number; we ask for one
+            if isinstance(err, httpx2.HTTPStatusError) and err.response.status_code not in GATEWAY_STATUSES:
+                raise CreateRejected(err.response.status_code, err.response.text) from err
+            raise err from None
 
     def info(self, sid):
         return self._s.info([sid])
