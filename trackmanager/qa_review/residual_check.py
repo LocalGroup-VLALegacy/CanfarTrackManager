@@ -22,6 +22,14 @@ DEFAULT_THRESHOLDS = {
     "bp_amp_dev_z": 5.0, "bp_phase_rms_z": 5.0, "gain_max_step_z": 5.0, "gain_scatter_z": 5.0,
     "delay_z": 5.0, "delay_abs_ns": 10.0, "antenna_amp_z": 5.0, "uvresid_scatter_frac": 0.05,
     "spike_min_fields_frac": 0.1, "time_event_min_z": 8.0,
+    # a target-only spike is persistent when at least this many of the targets that observed the SPW
+    # show it (and spike_min_fields_frac of them): with 3 targets, one is not enough
+    "spike_min_fields": 2,
+    # calibrator antenna amplitude: also at least this far from the array (fraction); a tight array
+    # gives large z for a 2% difference
+    "antenna_amp_min_dev": 0.1,
+    # an SPW whose best field keeps less than this fraction of its channels is reported
+    "spw_min_chan_frac": 0.5,
 }
 
 
@@ -69,19 +77,29 @@ def residual_rfi(metrics: dict, reference=None, th=DEFAULT_THRESHOLDS) -> dict:
         return {"status": "UNAVAILABLE", "findings": []}
     out = []
     for c in sp.get("candidates", []):
+        if c["kind"] == "possible_line":      # the target's own line: shown, never proposed as a flag
+            out.append({"check": "possible_line", "spw": c["spw"], "label": c["label"], "chan": c["chan"],
+                        "mhz": [round(c["mhz"][0], 3), round(c["mhz"][1], 3)], "lines": c.get("lines", []),
+                        "fields": c["example_fields"], "max_z": c["max_z"], "evidence": ["spectra.candidates"]})
+            continue
         if c["kind"] != "spike":
             continue
         lo, hi = c["mhz"]
         ref = reference.lookup(lo - 0.5, hi + 0.5) if reference is not None else {}
         target_frac = c.get("frac_target_fields") or 0
-        persistent = target_frac >= th["spike_min_fields_frac"] or "calibrator" in c["roles"]
+        n_hit = c.get("n_target_fields_hit", round(target_frac * (sp.get("n_target_fields") or 0)))
+        n_obs = c.get("n_target_fields_observed") or sp.get("n_target_fields") or 0
+        persistent = "calibrator" in c["roles"] or (
+            n_hit >= th["spike_min_fields"] and n_obs and n_hit / n_obs >= th["spike_min_fields_frac"])
         out.append({"check": "residual_rfi", "spw": c["spw"], "label": c["label"], "chan": c["chan"],
                     "mhz": [round(lo, 3), round(hi, 3)], "n_fields": c["n_fields"], "frac_target_fields": target_frac,
+                    "n_target_fields_hit": n_hit, "n_target_fields_observed": n_obs,
                     "roles": c["roles"], "max_z": c["max_z"], "persistent": persistent,
                     "reference_max_occ": ref.get("max_occ_chan"), "known_sources": ref.get("known_sources", []),
                     "survey_hit": bool(ref.get("survey_bands")), "example_fields": c["example_fields"],
                     "evidence": ["spectra.candidates", *(["reference.rfi_occupancy"] if ref else [])]})
-    out.sort(key=lambda f: (not f["persistent"], -(f["reference_max_occ"] or 0), -f["n_fields"]))
+    out.sort(key=lambda f: (f["check"] != "residual_rfi", not f.get("persistent"),
+                            -(f.get("reference_max_occ") or 0), -f.get("n_fields", 0)))
     return {"status": "COMPLETE", "findings": out}
 
 
@@ -109,13 +127,39 @@ def calibration(metrics: dict, th=DEFAULT_THRESHOLDS) -> dict:
                                 "evidence": [f"gains.tables.{table}.{key}"]})
     for field, v in (metrics.get("antennas", {}).get("fields") or {}).items():
         for ant, z in (v.get("z") or {}).items():
-            if z is not None and abs(z) >= th["antenna_amp_z"]:
+            ratio = v["amp_rel_to_array"].get(ant)
+            if z is not None and abs(z) >= th["antenna_amp_z"] and ratio is not None \
+                    and abs(ratio - 1) >= th["antenna_amp_min_dev"]:
                 out.append({"check": "calibrator_antenna_amp", "field": field, "antenna": ant, "z": z,
                             "ratio": v["amp_rel_to_array"].get(ant), "evidence": [f"antennas.fields.{field}"]})
     for field, v in (metrics.get("uvresid", {}).get("fields") or {}).items():
         if v.get("resid_scatter_frac") and v["resid_scatter_frac"] >= th["uvresid_scatter_frac"]:
             out.append({"check": "calibrator_residual_scatter", "field": field, "value": v["resid_scatter_frac"],
                         "worst_baselines": v["worst_baselines"], "evidence": [f"uvresid.fields.{field}"]})
+    return {"status": "COMPLETE", "findings": out}
+
+
+def coverage(metrics: dict, th=DEFAULT_THRESHOLDS) -> dict:
+    """SPWs of the setup with no spectrum in any field (spw_absent: entirely flagged, or not exported)
+    or with few channels left in their best field (spw_low_coverage)."""
+    spws = metrics.get("spw", {}).get("spws") or []
+    sp = metrics.get("spectra", {})
+    if not spws or sp.get("status") == "UNAVAILABLE":
+        return {"status": "UNAVAILABLE", "findings": []}
+    best = {}
+    for f, v in (sp.get("fields") or {}).items():
+        for spw, c in (v.get("coverage") or {}).items():
+            frac = c["chan_present"] / c["nchan"] if c.get("nchan") else None
+            if frac is not None and frac > best.get(int(spw), (-1, ""))[0]:
+                best[int(spw)] = (frac, f)
+    out = []
+    for s in spws:
+        lab = {"spw": s["spw"], "label": s.get("label", ""), "mhz": [s.get("lo_mhz"), s.get("hi_mhz")]}
+        if s["spw"] not in best:
+            out.append({"check": "spw_absent", **lab, "evidence": ["spectra.fields[*].coverage", "spw"]})
+        elif best[s["spw"]][0] < th["spw_min_chan_frac"]:
+            out.append({"check": "spw_low_coverage", **lab, "best_chan_frac": round(best[s["spw"]][0], 3),
+                        "best_field": best[s["spw"]][1], "evidence": ["spectra.fields[*].coverage"]})
     return {"status": "COMPLETE", "findings": out}
 
 
@@ -175,4 +219,5 @@ def run(metrics: dict, reference=None, thresholds=None) -> dict:
     th = {**DEFAULT_THRESHOLDS, **(thresholds or {})}
     return {"sdm": metrics.get("sdm"), "flags_applied": flags_applied(metrics),
             "residual_rfi": residual_rfi(metrics, reference, th), "calibration": calibration(metrics, th),
-            "weights": weights(metrics), "setup_fit": setup_fit(metrics), "pipeline": pipeline_notices(metrics)}
+            "coverage": coverage(metrics, th), "weights": weights(metrics), "setup_fit": setup_fit(metrics),
+            "pipeline": pipeline_notices(metrics)}

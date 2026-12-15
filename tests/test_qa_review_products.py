@@ -185,3 +185,91 @@ def test_ecsv_products_read_like_text_exports(products, tmp_path):
     assert ecsv["delays"]["status"] == "COMPLETE" and ecsv["delays"]["max_abs_delay_ns"]["ea04"] == 42.0
     assert ecsv["manual_flags"]["status"] == "COMPLETE" and ecsv["manual_flags"]["n_rows"] == 2
     assert ecsv["inventory"]["manual_flagging.txt"]
+
+
+AQUA_2025 = """<?xml version="1.0"?>
+<PipelineAquaReport>
+ <QaSummary><CasaVersion>6.6.6.18</CasaVersion><PipelineVersion>2025.1.0.37</PipelineVersion></QaSummary>
+ <QaPerStage>
+  <Stage Number="3" Name="hifv_flagdata">
+   <RepresentativeScore Score="0.3" Reason="Clipping 13.65% in spectral line spw 0."/>
+   <SubScore Score="0.3" Reason="Clipping 13.65% in spectral line spw 0."><Metric Name="clip" Value="0.13"/></SubScore>
+  </Stage>
+  <Stage Number="14" Name="hifv_applycals">
+   <RepresentativeScore Score="0.73" Reason="For x.ms, intent(s): TARGET, 20.06% of the data was newly flagged by applycal flagging agents, for a total of 38.07% flagged."/>
+   <SubScore Score="0.9" Reason="For x.ms, intent(s): BANDPASS, 1.00% of the data was newly flagged by applycal flagging agents, for a total of 38.94% flagged."/>
+   <SubScore Score="0.73" Reason="For x.ms, intent(s): TARGET, 20.06% of the data was newly flagged by applycal flagging agents, for a total of 38.07% flagged."/>
+  </Stage>
+  <Stage Number="5" Name="hifv_priorcals"><RepresentativeScore Score="Undefined" Reason=""/></Stage>
+ </QaPerStage>
+ <ObservationSummary><FlaggedFraction><Flagdata><clip>0.076</clip><online>0.0</online></Flagdata>
+  <StatWt><Target name="NGC4298">0.42</Target></StatWt></FlaggedFraction></ObservationSummary>
+</PipelineAquaReport>
+"""
+
+
+def test_aqua_2025_layout(tmp_path):
+    (tmp_path / "pipeline_aquareport.xml").write_text(AQUA_2025)
+    a = pm.aqua(pm.Products(tmp_path))
+    assert a["pipeline_version"] == "2025.1.0.37"
+    assert a["target_total_flagged_pct"] == 38.07          # the TARGET intent, not the bandpass one
+    assert a["min_stage_score"] == 0.3
+    assert [s["score"] for s in a["stages"]] == [0.3, 0.73, None]
+    assert a["flagdata_fractions"]["clip"] == 0.076 and a["statwt_flagged_fraction"] == {"NGC4298": 0.42}
+
+
+def _line_products(tmp_path, cal_spike):
+    """A target spike at 1030.2 MHz (chan 30), with the target's velocity range putting its HI there."""
+    d = tmp_path / ("cal" if cal_spike else "nocal")
+    (d / "scan_plots_txt").mkdir(parents=True)
+    np.save(d / "spw_definitions.npy", DEFS, allow_pickle=True)
+    (d / "scan_plots_txt" / "field_3C48_amp_chan.scan_4.ecsv").write_text(_amp_chan_ecsv(4, 30 if cal_spike else None))
+    for f in ("NGC4298", "NGC4654", "NGC4569"):
+        (d / "scan_plots_txt" / f"field_{f}_amp_chan.scan_6.ecsv").write_text(_amp_chan_ecsv(6, 30 if f == "NGC4298" else None))
+    (d / "target_velocity_ranges.ecsv").write_text(
+        "# %ECSV 1.0\n# ---\ntarget line restfreq_GHz vlow_kms vhigh_kms\n"
+        "NGC4298 HI 1.420405752 82000.0 82800.0\nNGC4654 HI 1.420405752 0.0 100.0\nNGC4569 HI 1.420405752 0.0 100.0\n")
+    return d
+
+
+def test_target_line_in_any_spw_is_possible_line(tmp_path):
+    m = pm.compute(_line_products(tmp_path, cal_spike=False))
+    out = rc.residual_rfi(m)["findings"]
+    assert [x["check"] for x in out] == ["possible_line"] and out[0]["lines"] == ["HI"]
+    assert out[0]["fields"] == ["NGC4298"]
+
+
+def test_line_also_on_calibrator_is_rfi(tmp_path):
+    m = pm.compute(_line_products(tmp_path, cal_spike=True))
+    out = rc.residual_rfi(m)["findings"]
+    assert {x["check"] for x in out} == {"residual_rfi"}
+    assert all(x["persistent"] for x in out)                 # on a calibrator
+
+
+def _cands(n_hit, n_obs, roles=("target",)):
+    return {"spectra": {"status": "COMPLETE", "n_target_fields": n_obs, "candidates": [
+        {"spw": 0, "label": "", "chan": [1, 1], "mhz": [1000.0, 1000.0], "n_fields": n_hit, "frac_target_fields": n_hit / n_obs,
+         "n_target_fields_hit": n_hit, "n_target_fields_observed": n_obs, "roles": list(roles), "max_z": 9.0,
+         "kind": "spike", "example_fields": []}]}}
+
+
+def test_persistence_needs_two_target_fields_or_a_calibrator():
+    persistent = lambda m: rc.residual_rfi(m)["findings"][0]["persistent"]
+    assert not persistent(_cands(1, 3))
+    assert persistent(_cands(2, 3))
+    assert persistent(_cands(1, 3, roles=("calibrator", "target")))
+    assert not persistent(_cands(2, 40))                     # 5% of a mosaic is below spike_min_fields_frac
+
+
+def test_coverage_and_antenna_floor():
+    m = {"spw": {"spws": [{"spw": 0, "label": "HI", "lo_mhz": 1415, "hi_mhz": 1423},
+                          {"spw": 4, "label": "continuum_B0", "lo_mhz": 988, "hi_mhz": 1116},
+                          {"spw": 6, "label": "continuum_B2", "lo_mhz": 1244, "hi_mhz": 1372}]},
+         "spectra": {"status": "COMPLETE", "fields": {
+             "3C286": {"coverage": {"0": {"chan_present": 4000, "nchan": 4096}, "6": {"chan_present": 40, "nchan": 128}}}}},
+         "antennas": {"fields": {"J1407+2827": {"z": {"ea06": -5.6, "ea10": -6.0},
+                                                "amp_rel_to_array": {"ea06": 0.982, "ea10": 0.7}}}}}
+    cov = rc.coverage(m)["findings"]
+    assert [(x["check"], x["spw"]) for x in cov] == [("spw_absent", 4), ("spw_low_coverage", 6)]
+    amp = [x for x in rc.calibration(m)["findings"] if x["check"] == "calibrator_antenna_amp"]
+    assert [x["antenna"] for x in amp] == ["ea10"]           # a 2% difference is not a finding

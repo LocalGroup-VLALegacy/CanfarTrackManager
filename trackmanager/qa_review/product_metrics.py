@@ -15,7 +15,7 @@ Sections:
                robust z-scores against the array
   spectra      calibrator and target amp-vs-channel (scan_plots_txt/*_amp_chan.txt): narrow
                spikes above the local median, in MHz; HI-window spikes on targets are kept apart
-               (`possible_line`), since M31/M33 HI emission is real
+               (`possible_line`): a target's own HI/OH at its velocities (target_velocity_ranges.ecsv), or HI windows
   time         amp-vs-time per field: outlier integrations, as CASA time ranges
   antennas     calibrator amp per antenna (amp_ant1): antennas off the array median
   uvresid      calibrator residual amplitude vs uv distance: scatter and outlier baselines
@@ -63,6 +63,12 @@ SCAN_KINDS = ("ampresid_uvwave", "amp_uvdist", "amp_chan", "amp_time", "amp_ant1
               "phase_uvdist", "phase_chan", "phase_time", "phase_ant1")
 SCAN_ECSV = re.compile(rf"^scan_plots_txt/field_(.+)_({'|'.join(SCAN_KINDS)})\.scan_(\d+)\.ecsv$")
 CAL_ECSV = re.compile(r"^final_caltable_txt/.*\.([A-Za-z0-9]+_(freq|time)_[a-z]+)_(?:ant|spw)\d+\.ecsv$")
+# Lines a target can show in L band (rest GHz; ReductionPipeline lband_pipeline/spw_setup.py
+# linerest_dict_GHz). Radio recombination lines are left out: faint in these galaxies, and masking
+# ~26 of them would hide real RFI across the band.
+TARGET_LINES_GHZ = {"HI": 1.420405752, "OH1612": 1.612231, "OH1665": 1.66540180, "OH1667": 1.66735900,
+                    "OH1720": 1.72053}
+C_KMS = 299792.458
 # CASA's flagcmd raises this when no unapplied commands exist; harmless, listed to be ignored.
 BENIGN_SEVERE = [r"There are no unapplied flags in the input"]
 
@@ -160,6 +166,24 @@ def read_ecsv(text: str, x: str):
     return out
 
 
+def target_line_windows(p: "Products", margin_kms: float = 50.0) -> dict[str, list[tuple[float, float, str]]]:
+    """{target: [(lo_MHz, hi_MHz, line)]} from target_velocity_ranges.ecsv (the pipeline's velocity
+    range per target, written for HI): each target's range, widened by `margin_kms` for frame and
+    convention, applied to every line in TARGET_LINES_GHZ. Empty when the products lack the file."""
+    if not p.has("target_velocity_ranges.ecsv"):
+        return {}
+    import pandas as pd
+    body = "\n".join(x for x in p.text("target_velocity_ranges.ecsv").splitlines() if not x.startswith("#"))
+    t = pd.read_csv(io.StringIO(body), sep=r"\s+", quotechar='"')
+    out: dict[str, list] = {}
+    for r in t.itertuples():
+        for line, f0 in TARGET_LINES_GHZ.items():
+            hi = f0 * 1e3 * (1 - (r.vlow_kms - margin_kms) / C_KMS)
+            lo = f0 * 1e3 * (1 - (r.vhigh_kms + margin_kms) / C_KMS)
+            out.setdefault(str(r.target), []).append((lo, hi, line))
+    return out
+
+
 def _status(n_ok: int, n_total: int) -> str:
     if n_total == 0 or n_ok == 0:
         return "UNAVAILABLE"
@@ -184,25 +208,49 @@ def _ant(name: str) -> str:
 
 
 # ---- sections ------------------------------------------------------------------------------------
+def _score(v):
+    return None if v in (None, "", "None", "Undefined") else float(v)
+
+
 def aqua(p: Products) -> dict:
+    """Stage scores, QA metrics and the target's flagged fraction from pipeline_aquareport.xml.
+    Reads the older layout (Score / Metric on each Stage) and pipeline 2025.1's (RepresentativeScore
+    and SubScore/Metric under each Stage, plus ObservationSummary)."""
     if not p.has("pipeline_aquareport.xml"):
         return {"status": "UNAVAILABLE"}
     root = ET.fromstring(p.read("pipeline_aquareport.xml"))
     stages, metrics = [], []
-    for st in root.find("QaPerStage") or []:
-        score = st.get("Score")
-        stages.append({"n": int(st.get("Number")), "task": st.get("Name"),
-                       "score": None if score in (None, "None", "Undefined") else float(score)})
-        for m in st.findall("Metric"):
-            metrics.append({"stage": int(st.get("Number")), "task": st.get("Name"), "name": m.get("Name"),
-                            "value": m.get("Value"), "score": m.get("QaScore"), "message": m.get("QaMessage")})
+    per_stage = root.find("QaPerStage")
+    for st in (list(per_stage) if per_stage is not None else []):
+        n, task = int(st.get("Number")), st.get("Name")
+        rep = st.find("RepresentativeScore")
+        score = _score(st.get("Score")) if st.get("Score") is not None else \
+            (_score(rep.get("Score")) if rep is not None else None)
+        stages.append({"n": n, "task": task, "score": score,
+                       "reason": rep.get("Reason") if rep is not None else None})
+        for m in st.findall("Metric"):                      # older layout
+            metrics.append({"stage": n, "task": task, "name": m.get("Name"), "value": m.get("Value"),
+                            "score": m.get("QaScore"), "message": m.get("QaMessage")})
+        for sub in st.findall("SubScore"):                  # 2025.1
+            for m in sub.findall("Metric") or [None]:
+                metrics.append({"stage": n, "task": task, "name": m.get("Name") if m is not None else None,
+                                "value": m.get("Value") if m is not None else None,
+                                "score": _score(sub.get("Score")), "message": sub.get("Reason")})
     summ = root.find("QaSummary")
     get = lambda k: summ.findtext(k) if summ is not None else None
-    m = re.search(r"newly flagged.*?for a total of ([0-9.]+)%", " ".join(x["message"] or "" for x in metrics))
+    msgs = [x["message"] or "" for x in metrics] + [s_["reason"] or "" for s_ in stages]
+    rx = re.compile(r"newly flagged.*?for a total of ([0-9.]+)%")
+    hit = next((rx.search(t) for t in msgs if "TARGET" in t and rx.search(t)), None) or rx.search(" ".join(msgs))
+    obs = root.find("ObservationSummary")
+    flagdata = {}
+    if obs is not None and obs.find("FlaggedFraction/Flagdata") is not None:
+        flagdata = {e.tag: _score(e.text) for e in obs.find("FlaggedFraction/Flagdata")}
+    statwt = {e.get("name"): _score(e.text) for e in (obs.findall("FlaggedFraction/StatWt/Target") if obs is not None else [])}
     return {"status": "COMPLETE", "casa_version": get("CasaVersion"), "pipeline_version": get("PipelineVersion"),
             "processing_time": get("ProcessingTime"), "stages": stages, "metrics": metrics,
-            "target_total_flagged_pct": float(m.group(1)) if m else None,
-            "min_stage_score": min((s["score"] for s in stages if s["score"] is not None), default=None)}
+            "target_total_flagged_pct": float(hit.group(1)) if hit else None,
+            "min_stage_score": min((s_["score"] for s_ in stages if s_["score"] is not None), default=None),
+            "flagdata_fractions": flagdata, "statwt_flagged_fraction": statwt}
 
 
 _TAG = re.compile(r"<[^>]+>")
@@ -466,6 +514,7 @@ def spectra(p: Products, table: dict | None) -> dict:
     if not names:
         return {"status": "UNAVAILABLE"}
     labels = {k: s.get("label", "") for k, s in (table or {}).items()}
+    windows = target_line_windows(p)
     fields, ok = {}, 0
     for name in names:
         field = _field_of(name, "amp_chan")
@@ -483,13 +532,17 @@ def spectra(p: Products, table: dict | None) -> dict:
             coverage[str(spw)] = {"chan_present": int(len(g)), "nchan": nchan, "chan_ranges": ranges(g.chan)}
             for a, b, lo, hi, z in _spikes(g.chan.to_numpy(), g.freq.to_numpy(), g.y.to_numpy()):
                 lab = labels.get(spw, "")
-                kind = "possible_line" if role == "target" and lab.upper().startswith("HI") else "spike"
+                lines = []
+                if role == "target" and field in windows:      # the target's own velocities, any SPW
+                    lines = sorted({ln for wlo, whi, ln in windows[field] if lo <= whi and hi >= wlo})
+                elif role == "target" and lab.upper().startswith("HI"):   # no velocity file: HI windows
+                    lines = ["HI"]
                 found.append({"spw": int(spw), "label": lab, "corr": corr, "chan": [a, b], "mhz": [lo, hi],
-                              "z": z, "kind": kind})
+                              "z": z, "kind": "possible_line" if lines else "spike", "lines": lines})
         fields[field] = {"role": role, "spikes": found, "coverage": coverage}
     # Merge across fields: the same frequency in many fields is persistent RFI, not a one-off.
     merged = defaultdict(lambda: {"fields": set(), "roles": set(), "z": 0.0, "mhz": [1e9, 0], "spw": None,
-                                  "chan": [1e9, -1], "kind": "spike"})
+                                  "chan": [1e9, -1], "kinds": set(), "lines": set()})
     for f, v in fields.items():
         for s in v["spikes"]:
             key = (s["spw"], round(s["mhz"][0], 1))
@@ -499,14 +552,34 @@ def spectra(p: Products, table: dict | None) -> dict:
             m["z"] = max(m["z"], s["z"])
             m["mhz"] = [min(m["mhz"][0], s["mhz"][0]), max(m["mhz"][1], s["mhz"][1])]
             m["chan"] = [min(m["chan"][0], s["chan"][0]), max(m["chan"][1], s["chan"][1])]
-            m["spw"], m["kind"], m["label"] = s["spw"], s["kind"], s["label"]
+            m["spw"], m["label"] = s["spw"], s["label"]
+            m["kinds"].add(s["kind"])
+            m["lines"].update(s.get("lines", []))
     n_targets = sum(v["role"] == "target" for v in fields.values())
+    # Which targets observed each SPW: VVINGS targets can use different SPW sets in one track.
+    observed = defaultdict(set)
+    for f, v in fields.items():
+        if v["role"] == "target":
+            for spw_ in v["coverage"]:
+                observed[int(spw_)].add(f)
     cands = sorted(({"spw": m["spw"], "label": m.get("label", ""), "chan": m["chan"], "mhz": m["mhz"],
                      "n_fields": len(m["fields"]), "frac_target_fields": round(
                          sum(fields[f]["role"] == "target" for f in m["fields"]) / n_targets, 3) if n_targets else None,
-                     "roles": sorted(m["roles"]), "max_z": m["z"], "kind": m["kind"],
+                     "n_target_fields_hit": sum(fields[f]["role"] == "target" for f in m["fields"]),
+                     "n_target_fields_observed": len(observed.get(m["spw"], ())),
+                     "roles": sorted(m["roles"]), "max_z": m["z"],
+                     # a line only if every field showing it has it inside a line window: a spike
+                     # also on a calibrator, or in a target at another velocity, is not a line
+                     "kind": "possible_line" if m["kinds"] == {"possible_line"} else "spike",
+                     "lines": sorted(m["lines"]),
                      "example_fields": sorted(m["fields"])[:5]} for m in merged.values()),
                    key=lambda c: (-c["n_fields"], -c["max_z"]))
+    # The same frequency on a calibrator, in any SPW (targets may use other SPWs than the calibrators),
+    # makes a target's "line" RFI.
+    cal = [c["mhz"] for c in cands if "calibrator" in c["roles"]]
+    for c in cands:
+        if c["kind"] == "possible_line" and any(c["mhz"][0] <= hi + 0.05 and c["mhz"][1] >= lo - 0.05 for lo, hi in cal):
+            c["kind"], c["also_on_calibrator"] = "spike", True
     return {"status": _status(ok, len(names)), "n_fields": len(fields), "n_target_fields": n_targets,
             "candidates": cands, "fields": fields}
 
