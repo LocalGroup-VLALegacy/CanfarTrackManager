@@ -114,7 +114,8 @@ def corpus_summary(bundle: Path) -> str:
     for code, v in multi.items():
         out.append(f"- {code}: " + ", ".join(f"`{sig}` ({s['n_ebs']} EBs, {len(s['spws'])} SPWs)" for sig, s in v["setups"].items()) + "\n")
     out.append("\n## Antennas flagged most often (per year and configuration, at least 5 tracks reviewed)\n\n")
-    a = ants[ants.n_tracks_reviewed >= 5].sort_values("frac_tracks", ascending=False)
+    a = ants[ants.n_tracks_reviewed >= 5].sort_values(["frac_tracks", "year", "config", "antenna"],
+                                                       ascending=[False, True, True, True], kind="stable")
     out.append(_md_table(a, ["antenna", "year", "config", "n_tracks_flagged", "n_tracks_reviewed", "frac_tracks",
                              "n_refant_avoid", "top_categories"], max_rows=30) + "\n\n")
     if len(times):

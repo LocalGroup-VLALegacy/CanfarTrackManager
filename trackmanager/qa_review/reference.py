@@ -18,7 +18,7 @@ Config (YAML; relative paths are taken from the config file's folder):
       flag_workbooks: [manual_flags/]                   # folders of *.xlsx exports
       flag_csv_roots: [/arc/projects/VVINGS/vvings_processing]   # run roots: tracks/*/flag_tab.csv
       rfi_scans: [rfi_scans/]                           # survey CSVs or tarballs
-      products: [VLAXL_products/]                       # *.tar, or folders holding products/
+      products: [VLAXL_products/, calibrated/products/]  # *.tar, folders holding products/, <EB>/iter_<n>/
     thresholds: {bp_amp_dev_z: 5.0}                     # optional overrides
 """
 from __future__ import annotations
@@ -64,22 +64,48 @@ def load_config(path) -> dict:
     return cfg
 
 
-def _key(p: Path) -> str:
-    st = p.stat()
-    return f"{p.name}-{st.st_size}-{int(st.st_mtime)}"
+def code_versions() -> dict:
+    return {"metrics": product_metrics.METRICS_VERSION, "workbooks": fc.CORPUS_VERSION}
+
+
+def _key(p: Path, kind: str = "metrics", version=None) -> str:
+    """The cache name of one input. Not its mtime: a copy or a rewritten transfer of the same bytes
+    stays cached.
+      - tar: name + size;
+      - folder (an iteration's products): unique name + total size and newest mtime of its members
+        (a folder is changed in place, file by file, so its members are what tells);
+      - workbook: name + content hash (exports are re-saved with new mtimes and often the same size).
+    The code version of the step is part of the key, so a version bump recomputes."""
+    p = Path(p)
+    v = code_versions().get(kind, 0) if version is None else version
+    if p.is_dir():
+        size, newest = 0, 0.0
+        for dirpath, _, files in os.walk(p):
+            for f in files:
+                st = os.stat(os.path.join(dirpath, f))
+                size, newest = size + st.st_size, max(newest, st.st_mtime)
+        base = f"{product_metrics.source_name(p)}-{size}-{int(newest)}"
+    elif kind == "workbooks":
+        base = f"{p.name}-{hashlib.sha1(p.read_bytes()).hexdigest()[:16]}"
+    else:
+        base = f"{p.name}-{p.stat().st_size}"
+    return f"{base}-v{v}"
 
 
 class FileCache:
-    """Results of slow steps keyed by input name+size+mtime (pickle or JSON)."""
+    """Results of slow steps keyed by `_key` (pickle or JSON)."""
 
     def __init__(self, root):
         self.root = Path(root)
+
+    def key(self, path, kind="workbooks") -> str:
+        return _key(Path(path), kind)
 
     def get(self, path, fn, kind="workbooks", fmt="pickle"):
         path = Path(path)
         d = self.root / kind
         d.mkdir(parents=True, exist_ok=True)
-        f = d / (_key(path) + (".pkl" if fmt == "pickle" else ".json"))
+        f = d / (self.key(path, kind) + (".pkl" if fmt == "pickle" else ".json"))
         if f.exists():
             return pickle.loads(f.read_bytes()) if fmt == "pickle" else json.loads(f.read_text())
         val = fn(path)
@@ -93,21 +119,41 @@ class FileCache:
         return val
 
 
-def product_sources(paths, settle_minutes: float = 0, log=None) -> list[Path]:
-    """Product tars and folders. A tar modified within `settle_minutes` may still be arriving: it is
-    left for the next build (and logged) rather than read half-written."""
+def _iter_dirs(eb: Path) -> list[Path]:
+    """The finished iterations of one EB folder (CanfarTrackManager calibrated/products/<EB>/iter_<n>/).
+    An iteration counts once its AQUA report is written, the pipeline's last product."""
+    return [x for x in eb.iterdir() if x.is_dir() and product_metrics.ITER_DIR.match(x.name)
+            and (x / "pipeline_aquareport.xml").is_file()]
+
+
+def product_sources(paths, settle_minutes: float = 0, log=None, stats=None) -> list[Path]:
+    """Product tars and folders: `*.tar`, folders holding `products/`, and CanfarTrackManager
+    iteration folders (`<dir>/<EB>/iter_<n>/`, or `<EB>/iter_<n>/` given directly). A tar or an
+    iteration's AQUA report modified within `settle_minutes` may still be arriving: it is left for the
+    next build (and logged) rather than read half-written. `stats["arriving"]` counts them."""
     out = []
     for p in map(Path, paths):
         if p.is_file() and p.name.endswith(".tar"):
             out.append(p)
         elif p.is_dir():
+            if product_metrics.ITER_DIR.match(p.name):
+                out.append(p)
+                continue
             if (p / "products").is_dir():
                 out.append(p)
             out += sorted(p.glob("*.tar"))
-            out += sorted(x for x in p.iterdir() if x.is_dir() and (x / "products").is_dir())
+            out += _iter_dirs(p)
+            for x in sorted(p.iterdir()):
+                if x.is_dir() and (x / "products").is_dir():
+                    out.append(x)
+                elif x.is_dir() and not product_metrics.ITER_DIR.match(x.name):
+                    out += _iter_dirs(x)
     if settle_minutes:
         cutoff = time.time() - 60 * settle_minutes
-        fresh = [x for x in out if x.is_file() and x.stat().st_mtime > cutoff]
+        mark = lambda x: x if x.is_file() else x / "pipeline_aquareport.xml"
+        fresh = [x for x in out if mark(x).is_file() and mark(x).stat().st_mtime > cutoff]
+        if stats is not None:
+            stats["arriving"] = len(fresh)
         if fresh and log:
             log(f"products: skipping {len(fresh)} tar(s) modified in the last {settle_minutes:g} min "
                 f"(still arriving?): " + ", ".join(x.name for x in fresh[:5]) + (" ..." if len(fresh) > 5 else ""))
@@ -118,26 +164,38 @@ def product_sources(paths, settle_minutes: float = 0, log=None) -> list[Path]:
 _ITER_RE = re.compile(r"^(?P<stem>.+_(?:speclines|continuum|pipeline)_products)(?:-(?P<i>\d+))?\.tar$")
 
 
-def latest_iterations(srcs: list[Path], log=None) -> list[Path]:
-    """Only the latest pipeline iteration of each EB and product type. The cluster job names a rerun's
-    tar `<track>_<type>_products-<i>.tar` (no suffix = iteration 0; AutoDataIngest job templates),
-    so the highest suffix is the latest run. Earlier iterations are dropped, so an EB counts once in
-    the corpus statistics however often it was rerun. Folders and other names are kept as they are."""
-    best: dict[str, tuple[int, Path]] = {}
-    keep = []
+def iteration_groups(srcs: list[Path]) -> dict[str, list[Path]]:
+    """Product sets grouped by EB and product type, latest iteration first.
+      - AutoDataIngest tars: `<track>_<type>_products-<i>.tar` (no suffix = iteration 0; the job
+        templates), so the highest suffix is the latest run;
+      - CanfarTrackManager folders: `<EB>/iter_<n>/`, the highest n.
+    Any other tar or folder is a group of its own."""
+    groups: dict[str, list[tuple[int, Path]]] = {}
     for x in srcs:
         m = _ITER_RE.match(x.name) if x.is_file() else None
-        if not m:
-            keep.append(x)
-            continue
-        i = int(m["i"] or 0)
-        if m["stem"] not in best or i > best[m["stem"]][0]:
-            best[m["stem"]] = (i, x)
-    latest = [x for _, x in best.values()]
-    if log and len(srcs) - len(keep) > len(latest):
-        log(f"products: {len(srcs) - len(keep) - len(latest)} earlier iteration(s) superseded; "
-            f"{len(latest)} latest kept")
-    return sorted(keep + latest)
+        d = product_metrics.ITER_DIR.match(x.name) if x.is_dir() else None
+        if m:
+            k, i = m["stem"], int(m["i"] or 0)
+        elif d:
+            k, i = str(x.parent), int(d[1])
+        else:
+            k, i = str(x), 0
+        groups.setdefault(k, []).append((i, x))
+    return {k: [x for _, x in sorted(v, key=lambda t: -t[0])] for k, v in groups.items()}
+
+
+def latest_iterations(srcs: list[Path], log=None, stats=None) -> list[Path]:
+    """Only the latest pipeline iteration of each EB and product type (`iteration_groups`). Earlier
+    iterations are dropped, so an EB counts once in the corpus statistics however often it was
+    rerun; `build` falls back to them only when the latest cannot be read. `stats["superseded"]`
+    counts the dropped ones."""
+    groups = iteration_groups(srcs)
+    n_old = len(srcs) - len(groups)
+    if stats is not None:
+        stats["superseded"] = n_old
+    if log and n_old:
+        log(f"products: {n_old} earlier iteration(s) superseded; {len(groups)} latest kept")
+    return sorted(v[0] for v in groups.values())
 
 
 def _metrics_one(args):
@@ -156,7 +214,7 @@ def warm_metrics(cache: "FileCache", srcs: list[Path], jobs: int, log=print) -> 
     resumes where it stopped. Returns {source: error} for the sets that failed."""
     from concurrent.futures import ProcessPoolExecutor, as_completed
     have = {f.name[:-5] for f in (cache.root / "metrics").glob("*.json")} if (cache.root / "metrics").is_dir() else set()
-    todo = [x for x in srcs if _key(x) not in have]
+    todo = [x for x in srcs if cache.key(x, "metrics") not in have]
     todo.sort(key=lambda x: x.stat().st_size if x.is_file() else 0, reverse=True)
     log(f"products: {len(srcs) - len(todo)} cached, {len(todo)} to compute with {jobs} process(es)")
     errors, t0 = {}, time.time()
@@ -185,8 +243,11 @@ def _inputs_record(cfg) -> list[dict]:
     rec = []
     for kind, paths in cfg["inputs"].items():
         files = []
-        for p in map(Path, paths):
-            files += [p] if p.is_file() else sorted(x for x in p.rglob("*") if x.is_file() and not x.name.startswith("."))
+        if kind == "products":      # the product sets, not every file inside an iteration folder
+            files = product_sources(paths)
+        else:
+            for p in map(Path, paths):
+                files += [p] if p.is_file() else sorted(x for x in p.rglob("*") if x.is_file() and not x.name.startswith("."))
         for f in files:
             st = f.stat()
             r = {"kind": kind, "path": str(f), "bytes": st.st_size, "mtime": int(st.st_mtime)}
@@ -229,20 +290,29 @@ def build(cfg: dict, log=print, offline: bool = False, products_limit: int | Non
     log(f"corpus: {len(tabs_df)} tabs ({(tabs_df.dup_of == '').sum()} kept), {len(rows)} rows")
 
     # 2. product sets: metrics (cached per tar) and their exact SPW tables
-    srcs = latest_iterations(product_sources(cfg["inputs"]["products"], cfg.get("products_settle_minutes", 30), log),
-                             log)[:products_limit]
+    pstats: dict[str, int] = {}
+    found = product_sources(cfg["inputs"]["products"], cfg.get("products_settle_minutes", 30), log, pstats)
+    groups = iteration_groups(found)
+    srcs = latest_iterations(found, log, pstats)[:products_limit]
     failed = warm_metrics(cache, srcs, jobs, log) if jobs > 1 else {}
-    metrics = {}
+    older = {v[0]: v[1:] for v in groups.values()}
+    metrics, fallbacks = {}, {}
     for s in srcs:
-        if str(s) in failed:
-            continue
-        if jobs <= 1:
-            log(f"products: {s.name}")
-        try:
-            metrics[s.name] = cache.get(s, product_metrics.compute, kind="metrics", fmt="json")
-        except Exception as e:      # a truncated tar must not end the build
-            failed[str(s)] = f"{type(e).__name__}: {e}"[:300]
-            log(f"products: FAILED {s.name}: {failed[str(s)]}")
+        for t in [s, *older.get(s, [])]:    # an unreadable latest iteration: the newest earlier one that reads
+            if str(t) in failed:
+                continue
+            if jobs <= 1 or t is not s:
+                log(f"products: {product_metrics.source_name(t)}")
+            try:
+                metrics[product_metrics.source_name(t)] = cache.get(t, product_metrics.compute, kind="metrics", fmt="json")
+            except Exception as e:      # a truncated tar must not end the build
+                failed[str(t)] = f"{type(e).__name__}: {e}"[:300]
+                log(f"products: FAILED {product_metrics.source_name(t)}: {failed[str(t)]}")
+                continue
+            if t is not s:
+                fallbacks[product_metrics.source_name(s)] = product_metrics.source_name(t)
+                log(f"products: {product_metrics.source_name(s)} unreadable, using {product_metrics.source_name(t)}")
+            break
     mapper = FreqMapper(root / "cache" / "tap", tap_url=cfg["tap_url"], offline=offline)
     for name, m in metrics.items():
         if m.get("sdm") and m.get("spw", {}).get("status") == "COMPLETE":
@@ -273,7 +343,7 @@ def build(cfg: dict, log=print, offline: bool = False, products_limit: int | Non
     for name, m in metrics.items():
         chk = residual_check.run(m, ref, th)
         # one file per product set: an EB has speclines and continuum tars, and often several iterations
-        (checks_dir / f"{Path(name).stem}.json").write_text(product_metrics.dumps(chk))
+        (checks_dir / f"{name.removesuffix('.tar')}.json").write_text(product_metrics.dumps(chk))
         summary.append(_track_summary(name, m, chk, rows))
     track_summary = pd.DataFrame(summary)
 
@@ -304,12 +374,17 @@ def build(cfg: dict, log=print, offline: bool = False, products_limit: int | Non
               "rows_applied_non_template": int((rows.applied & ~rows.is_template).sum()),
               "rows_spw_unparsed": int((~rows.spw_parse_ok).sum()),
               "intervals": int(len(ivals)), "flag_bands": int(len(flag_bands)), "survey_scans": len(scans),
-              "survey_bands": int(len(survey_bands)), "product_sets": len(metrics), "product_sets_failed": len(failed),
+              "survey_bands": int(len(survey_bands)), "product_sets": len(metrics),
+              "product_sets_failed": len({str(s) for s in srcs if product_metrics.source_name(s) not in metrics
+                                          and product_metrics.source_name(s) not in fallbacks}),
+              "product_sets_fallback": len(fallbacks), "product_sets_superseded": pstats.get("superseded", 0),
+              "product_sets_arriving": pstats.get("arriving", 0),
               "tracks_unmapped": int(sum(1 for t, s in tables.values() if t is None))}
     manifest = {"id": out.name, "built": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
-                "code_commit": _git_commit(), "config": {k: v for k, v in cfg.items() if k != "inputs"},
+                "code_commit": _git_commit(), "code_versions": code_versions(), "config": {k: v for k, v in cfg.items() if k != "inputs"},
                 "inputs": _inputs_record(cfg), "counts": counts, "tap_errors": mapper.errors,
-                "product_errors": {Path(k).name: v for k, v in failed.items()}}
+                "product_errors": {product_metrics.source_name(k): v for k, v in failed.items()},
+                "product_fallbacks": fallbacks}
     prev = current(root)
     valid, problems, diff = validate(counts, survey_bands, read_json(prev / "manifest.json") if prev else None,
                                      manifest["inputs"])

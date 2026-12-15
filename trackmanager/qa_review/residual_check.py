@@ -209,10 +209,14 @@ def pipeline_notices(metrics: dict) -> dict:
     logs = metrics.get("casa_logs", {})
     for k, n in (logs.get("signatures") or {}).items():
         out.append({"check": "casa_log_signature", "signature": k, "count": n, "evidence": ["casa_logs.signatures"]})
-    missing = [k for k, v in (metrics.get("inventory") or {}).items() if not v and k != "weight_outliers.json"]
+    # optional: weight_outliers.json is new (2026-12); uvresid_plots/ is from the old split pipeline only
+    missing = [k for k, v in (metrics.get("inventory") or {}).items() if not v and k not in OPTIONAL_PRODUCTS]
     if missing:
         out.append({"check": "missing_products", "missing": missing, "evidence": ["inventory"]})
     return {"status": "COMPLETE", "findings": out}
+
+
+OPTIONAL_PRODUCTS = ("weight_outliers.json", "uvresid_plots/")
 
 
 def run(metrics: dict, reference=None, thresholds=None) -> dict:

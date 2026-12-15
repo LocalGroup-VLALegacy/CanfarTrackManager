@@ -34,6 +34,8 @@ from .. import flagcmds
 from ..archive import DID, DID_OLD
 from . import taxonomy
 
+# Bump when read_workbook's output changes: cached workbooks of an older version are re-read.
+CORPUS_VERSION = 1
 HEADER_ROW = 5          # 1-based, as in spec_v1.yaml
 FIRST_ROW = 7
 COLS = {  # sheet column name -> corpus column

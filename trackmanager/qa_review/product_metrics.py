@@ -40,6 +40,19 @@ from pathlib import Path
 from . import flag_corpus as fc
 from .spw_freq import intervals, load_spw_definitions, table_from_spw_definitions
 
+# Bump when a section's output changes: cached metrics of an older version are recomputed.
+METRICS_VERSION = 2
+# A CanfarTrackManager iteration folder: calibrated/products/<EB>/iter_<n>/
+ITER_DIR = re.compile(r"^iter_(\d+)$")
+
+
+def source_name(src) -> str:
+    """A product set's unique name: the tar or folder name, or `<EB>__iter_<n>` for an iteration
+    folder (whose own name repeats across EBs)."""
+    src = Path(src)
+    return f"{src.parent.name}__{src.name}" if ITER_DIR.match(src.name) else src.name
+
+
 TXT_COLS = ["x", "y", "chan", "scan", "field", "ant1", "ant2", "ant1name", "ant2name", "time", "freq",
             "spw", "corr", "obs"]
 MJD0 = dt.datetime(1858, 11, 17)
@@ -278,6 +291,7 @@ def weblog(p: Products, max_rows: int = 40) -> dict:
             title = _clean((re.search(r"<h1>(.*?)</h1>", s, re.S) or re.search(r"<title>(.*?)</title>", s, re.S) or [None, ""])[1])
             qa = []
             qa_part = s[s.find("Pipeline QA"):] if "Pipeline QA" in s else ""
+            qa_part = qa_part[:qa_part.find("</table>")] if "</table>" in qa_part else qa_part   # not the stage's own tables (statwt)
             for sc, reason in re.findall(r"<td[^>]*>\s*(-?[0-9]\.[0-9]+)\s*</td>\s*<td[^>]*>(.*?)</td>", qa_part, re.S):
                 qa.append({"score": float(sc), "reason": _clean(reason)[:400]})
             notes = []
@@ -746,13 +760,17 @@ def compute(src, sections=None) -> dict:
     """All sections for one products folder or tar."""
     p = Products(src)
     try:
-        name = Path(src).name
+        name = source_name(src)
         m = re.search(r"(\d\d[A-Z]-\d+\.sb\d+\.eb\d+\.\d+\.\d+)", name) or re.search(r"(\d\d[A-Z]-\d+\.sb\d+\.eb\d+\.\d+\.\d+)",
                                                                                    " ".join(p.names()[:50]))
         out = {"source": str(src), "sdm": m.group(1) if m else "",
-               "dtype": "speclines" if "speclines" in name else ("continuum" if "continuum" in name else ""),
+               "dtype": "speclines" if "speclines" in name else ("continuum" if "continuum" in name else
+                                                                 "combined" if ITER_DIR.match(Path(src).name) else ""),
                "inventory": {e: p.has(e) for e in EXPECTED}}
-        spw_sec, table = spw_section(p)
+        try:
+            spw_sec, table = spw_section(p)
+        except Exception as e:      # the other sections still run, without a frequency table
+            spw_sec, table = {"status": "UNAVAILABLE", "error": f"{type(e).__name__}: {e}"[:300]}, None
         steps = {"aqua": lambda: aqua(p), "weblog": lambda: weblog(p), "spw": lambda: spw_sec,
                  "manual_flags": lambda: manual_flags(p, table), "delays": lambda: delays(p),
                  "bandpass": lambda: bandpass(p, table), "gains": lambda: gains(p),

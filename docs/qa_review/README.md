@@ -163,8 +163,13 @@ There are two kinds of computation, kept apart:
   - Built by `python -m trackmanager.qa_review build-reference --config <qa_review.yaml>`, which runs
     corpus → spw_freq → rfi_reference → rfi_stats → other_stats → product metrics for any new tars →
     thresholds → generated docs.
-  - Each module caches its inputs by path+size+mtime, so a refresh only processes what is new (a new
-    workbook export, newly DONE tracks, newly transferred tars).
+  - Slow steps are cached, so a refresh only processes what is new (a new workbook export, newly
+    DONE tracks, newly transferred tars, new iterations). Keys: tars by name + size; iteration
+    folders by their members' total size and newest mtime; workbooks by content hash. Each key
+    carries the code version (`METRICS_VERSION`, `CORPUS_VERSION`, recorded in `manifest.json`),
+    so a version bump recomputes.
+  - Only the latest iteration of each EB counts (tar suffix `-<i>`, or `iter_<n>`); an earlier one
+    is used only when the latest cannot be read (`manifest.product_fallbacks`).
 - **Per-review work** runs at review time for the one track under review:
   - `product_metrics` on that iteration's products (written next to them as
     `agent_review/metrics.json`);

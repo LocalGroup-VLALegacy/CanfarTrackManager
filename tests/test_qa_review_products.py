@@ -273,3 +273,89 @@ def test_coverage_and_antenna_floor():
     assert [(x["check"], x["spw"]) for x in cov] == [("spw_absent", 4), ("spw_low_coverage", 6)]
     amp = [x for x in rc.calibration(m)["findings"] if x["check"] == "calibrator_antenna_amp"]
     assert [x["antenna"] for x in amp] == ["ea10"]           # a 2% difference is not a finding
+
+
+def _iter_tree(root):
+    """calibrated/products/<EB>/iter_<n>/ for 2 EBs x 2 iterations; EB b's iter_2 is still running."""
+    eb_a, eb_b = "26A-247.sb1.eb11.61266.1", "26A-247.sb2.eb22.61267.2"
+    for eb, n, done in [(eb_a, 1, True), (eb_a, 2, True), (eb_b, 1, True), (eb_b, 2, False)]:
+        d = root / eb / f"iter_{n}"
+        d.mkdir(parents=True)
+        (d / "spw_definitions.npy").write_bytes(b"x")
+        if done:
+            (d / "pipeline_aquareport.xml").write_text("<x/>")
+    return eb_a, eb_b
+
+
+def test_iteration_folders(tmp_path):
+    from trackmanager.qa_review import reference as ref
+    eb_a, eb_b = _iter_tree(tmp_path)
+    found = ref.product_sources([tmp_path])
+    assert {pm.source_name(x) for x in found} == {f"{eb_a}__iter_1", f"{eb_a}__iter_2", f"{eb_b}__iter_1"}
+    stats = {}
+    latest = ref.latest_iterations(found, stats=stats)
+    assert {pm.source_name(x) for x in latest} == {f"{eb_a}__iter_2", f"{eb_b}__iter_1"}
+    assert stats["superseded"] == 1
+    assert ref.iteration_groups(found)[str(tmp_path / eb_a)][1].name == "iter_1"
+    # one EB folder given directly, and one iteration folder
+    assert len(ref.product_sources([tmp_path / eb_a])) == 2
+    assert ref.product_sources([tmp_path / eb_a / "iter_1"]) == [tmp_path / eb_a / "iter_1"]
+    m = pm.compute(tmp_path / eb_a / "iter_2", sections=["spw"])
+    assert m["sdm"] == eb_a and m["dtype"] == "combined"
+
+
+def test_cache_keys_ignore_mtime(tmp_path):
+    import os
+    from trackmanager.qa_review import reference as ref
+    tar = tmp_path / "x_speclines_products.tar"
+    tar.write_bytes(b"abc")
+    k = ref._key(tar)
+    os.utime(tar, (1, 1))
+    assert ref._key(tar) == k and k.endswith(f"-v{pm.METRICS_VERSION}")
+    assert ref._key(tar, version=99) != k
+    wb = tmp_path / "flags.xlsx"
+    wb.write_bytes(b"one")
+    k = ref._key(wb, "workbooks")
+    os.utime(wb, (1, 1))
+    assert ref._key(wb, "workbooks") == k
+    wb.write_bytes(b"two")                         # same size, new content
+    assert ref._key(wb, "workbooks") != k
+    eb_a, _ = _iter_tree(tmp_path / "p")
+    d = tmp_path / "p" / eb_a / "iter_1"
+    k = ref._key(d)
+    assert k.startswith(f"{eb_a}__iter_1-")
+    (d / "new.txt").write_text("more")              # a folder changes member by member
+    assert ref._key(d) != k
+
+
+def test_build_falls_back_to_readable_iteration(products, tmp_path):
+    """Only the metrics step of build(): the latest tar is truncated, the one before reads."""
+    import tarfile
+    from trackmanager.qa_review import reference as ref
+    old = tmp_path / "in" / f"M31_A_{SDM}_speclines_products.tar"
+    old.parent.mkdir()
+    with tarfile.open(old, "w") as t:
+        t.add(products / "products", arcname="products")
+    new = tmp_path / "in" / f"M31_A_{SDM}_speclines_products-1.tar"
+    new.write_bytes(old.read_bytes()[:700])
+    found = ref.product_sources([old.parent])
+    assert ref.latest_iterations(found) == [new]
+    assert ref.iteration_groups(found)[f"M31_A_{SDM}_speclines_products"] == [new, old]
+
+
+def test_weblog_qa_scores_only_from_qa_table(tmp_path):
+    """The statwt page (stage 16) has numeric tables after the QA summary: not scores."""
+    import io
+    import tarfile
+    html = ("<h1>Statwt</h1><table summary='Pipeline QA summary'><tr><td>0.90</td><td>High weights.</td></tr>"
+            "<tr><td>1.00</td><td>Flagging increase is within normal range.</td></tr></table>"
+            "<table><tr><td>0.02</td><td>5164.2</td></tr></table>")
+    d = tmp_path / "products"
+    d.mkdir()
+    with tarfile.open(d / "weblog.tgz", "w:gz") as t:
+        b = html.encode()
+        ti = tarfile.TarInfo("pipeline-x/html/stage16/t2-4m_details.html")
+        ti.size = len(b)
+        t.addfile(ti, io.BytesIO(b))
+    w = pm.compute(tmp_path, sections=["weblog"])["weblog"]
+    assert [q["score"] for q in w["stages"][0]["qa"]] == [0.9, 1.0]

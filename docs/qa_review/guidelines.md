@@ -35,6 +35,7 @@ pages built from them.
 | `weblog.tgz` | `weblog` | per-stage notifications (warnings), QA reasons, flag summary tables |
 | `manual_flagging.txt` | `manual_flags` | flags already applied in this iteration (template + reviewer rows) |
 | `spw_definitions.npy` | `spw` | this track's SPWs: frequencies, channel widths, line labels |
+| `target_velocity_ranges.ecsv` | `spectra` | each target's velocity range, for line-aware spike checks |
 | `final_caltable_txt/` | `delays`, `bandpass`, `gains` | per-antenna calibration solutions |
 | `scan_plots_txt/*_amp_chan.txt` | `spectra` | time- and baseline-averaged spectra per field: RFI, missing channels |
 | `scan_plots_txt/*_amp_time.txt` | `time` | channel-averaged amplitude vs time per field: bursts, bad times |
@@ -42,6 +43,12 @@ pages built from them.
 | `scan_plots_txt/*_ampresid_uvwave.txt` | `uvresid` | calibrator residuals vs uv distance |
 | `weight_outliers.json` | `weights` | visibility-weight outliers after statwt (infinite or >100σ) and their hub antennas |
 | `casa-*.log` | `casa_logs` | SEVERE messages and known failure signatures |
+
+**Product formats.** AutoDataIngest-era tars hold field-averaged `.txt` exports. CanfarTrackManager
+iterations (`calibrated/products/<EB>/iter_<n>/`) hold per-scan and per-antenna `.ecsv` files and
+keep the applied flags in `inputs/manual_flagging.txt`. The metrics read both alike. Thresholds
+were tuned on the `.txt` era, so on ECSV products treat borderline findings as WARN until the
+pilot set (README, step 2) retunes them.
 
 **Status rule.** Every section carries `status`: COMPLETE, PARTIAL or UNAVAILABLE. An UNAVAILABLE
 check is reported as *not done*, never as passed. Products made before 2026-12 have no
@@ -66,9 +73,23 @@ check is reported as *not done*, never as passed. Products made before 2026-12 h
     report it, and consider refant avoid).
   - *Scan N is completely flagged and missing from calibrators.ms.* This is expected when
     `manual_flagging.txt` flags that scan; otherwise investigate.
-- **Low stage scores.** Any stage QA score below 0.9 (`low_stage_score`).
+- **Low stage scores.** Any stage QA score below 0.9 (`low_stage_score`). Pipeline 2025.1
+  reports several sub-scores per stage (`aqua.metrics`: stage, task, metric name, score,
+  message); read the message, not only the number.
   - `hifv_flagdata` is usually about 0.7 for L band: its score reflects the deterministic flagged
-    fraction, so read the reason text rather than the number.
+    fraction. In 2025.1 it adds per-SPW clipping scores of 0.3 for line SPWs; these are expected.
+    `aqua.flagdata_fractions` splits the flagged fraction by agent (clip, edgespw, quack, …).
+  - `score_flagged_vla_baddef` (`hifv_testBPdcals`) at 0 means most antennas lost some SPWs to
+    bad delays or bandpass. Find which antennas and SPWs in the weblog stage page; when one
+    antenna dominates, propose flagging it, and check that it is not the refant.
+  - `score_longsolint` 0.3 (`hifv_solint`) is common at L band and needs no action alone.
+  - **Stage 16, `hifv_statwt`.** `%StatwtMean`, `%StatwtVariance` and `%StatwtFlagging` near 1 are
+    normal; `%StatwtPlotWeight` 0.9 ("high weights") is common. `aqua.statwt_flagged_fraction`
+    gives the fraction flagged per target after reweighting. Compare it between the targets of a
+    track: one target well above the others points to RFI or a bad scan on that target. Check
+    `weights` for hubs.
+  - **Refant dropped.** When the weblog says the pipeline replaced the refant, or a refant
+    antenna is fully flagged in some SPWs, propose refant avoid for it, with the stage as evidence.
   - Compare `target_flagged_pct` with `track_metrics_summary.csv`. A track far above its siblings
     in the same configuration loses sensitivity and needs a look.
 - **Template rows fit the setup** (`setup_fit`).
@@ -94,6 +115,16 @@ check is reported as *not done*, never as passed. Products made before 2026-12 h
   - To translate a row, use `spw_definitions.npy` (or the setup's table in `spw_setups.json`) to
     find the channels at the same frequencies. `corpus_summary.md` lists the projects with more
     than one setup.
+- **Missing SPWs** (`coverage`):
+  - `spw_absent`: an SPW in `spw_definitions.npy` with no spectrum in any field. Usually the SPW
+    is flagged in full (an RFI window such as GOES or the radar, or a template row). Confirm it in
+    `manual_flagging.txt` and the weblog flag summary; if nothing flagged it, report it as a
+    pipeline or export problem.
+  - `spw_low_coverage`: fewer than `spw_min_chan_frac` of its channels left. Report it with the
+    cause when found.
+- **Per-target SPW setups.** VVINGS targets in one track can use different SPW sets (for example
+  one target in SPWs 0–3, two others in 12–15). Check every target field, and count a spike's
+  fields only among the targets that observed that SPW.
 - **Applied flags took effect** (`flags_applied`). A channel flag with no scan, time or antenna
   limit must leave those channels absent in every matching field's spectrum. If they are still
   there, the flag did not apply (a malformed row, a field-name mismatch, or the pipeline skipping
@@ -102,18 +133,23 @@ check is reported as *not done*, never as passed. Products made before 2026-12 h
 ### 3.2 RFI
 
 - **Residual spikes** (`residual_rfi`). These are narrow spikes still in the averaged spectra.
-  - Rank them by `persistent` (in at least `spike_min_fields_frac` of target fields, or on a
-    calibrator), then by `reference_max_occ` (how often reviewers flag that frequency), then by
-    `n_fields`.
+  - Rank them by `persistent`, then by `reference_max_occ` (how often reviewers flag that
+    frequency), then by `n_fields`.
+    - `persistent`: seen on a calibrator, or in at least `spike_min_fields` (2) of the target
+      fields that observed that SPW *and* at least `spike_min_fields_frac` of them. With one to
+      three targets, a spike in a single target is not persistent: check `time` for a burst.
   - A persistent spike at a frequency in `rfi_frequencies.md`, or with a `known_source`, is RFI.
     Propose a channel-range row over all fields:
 
     `SPW = <spw>:<c0>~<c1>`, widened by one channel each side; no field / scan / time limit; description `RFI <source if known>`.
   - A spike in one or two target fields only: propose the row with those fields (and their scans,
     if `time` shows the event confined to a scan).
-  - **HI window on targets.** `possible_line` spikes are left alone: M31/M33 HI and Galactic HI
-    near 1420.4 MHz are real emission. Galactic HI on calibrators is handled by the pipeline's
-    MW-HI flagging (`config_files`).
+  - **Lines, not RFI** (`possible_line`). A target spike within ±50 km/s of the target's velocity
+    range (`target_velocity_ranges.ecsv`) around HI, OH1612, OH1665, OH1667 or OH1720 is a
+    possible line, in whichever SPW it falls (HI in a continuum SPW, OH in an OH window). Never
+    flag it; report it for a human. A possible line also seen on a calibrator is RFI and stays a
+    spike (`also_on_calibrator`). Galactic HI on calibrators is handled by the pipeline's MW-HI
+    flagging (`config_files`).
 - **Where reviewers flag most.** Values below are the fraction of tracks that observed the band
   and flagged it (`occ_chan_peak`, bundle `2026-12-15-2`). Current values, and the split by
   configuration and era, are in `rfi_frequencies.md`.
@@ -180,8 +216,9 @@ check is reported as *not done*, never as passed. Products made before 2026-12 h
 
   `worst` gives the time and SPW of the largest step. A single step: propose flagging the antenna
   for that scan. Persistent scatter: flag the antenna.
-- **Calibrator amplitude per antenna** (`calibrator_antenna_amp`, `antenna_amp_z`). An antenna low
-  on a calibrator is usually a bad antenna for the whole track. Cross-check against the
+- **Calibrator amplitude per antenna** (`calibrator_antenna_amp`: beyond `antenna_amp_z` *and* at
+  least `antenna_amp_min_dev`, 10%, from the array). An antenna low on a calibrator is usually a
+  bad antenna for the whole track. Cross-check against the
   caltables.
 - **Calibrator residuals** (`calibrator_residual_scatter`, `uvresid_scatter_frac`). High residual
   scatter means a poor model or bad baselines. `worst_baselines` names the candidates; propose

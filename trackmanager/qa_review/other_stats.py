@@ -34,8 +34,8 @@ def category_summary(rows, tabs):
     overall = a.groupby("category").agg(n_rows=("desc", "size"), n_tracks=("track_id", "nunique")).reset_index()
     overall["frac_tracks"] = (overall.n_tracks / max(kept.track_id.nunique(), 1)).round(3)
     overall["family"] = overall.category.map(FAMILY).fillna("other")
-    kinds = a.groupby(["category", "kind"]).size().rename("n").reset_index().sort_values(["category", "n"], ascending=[True, False])
-    return g, overall.sort_values("n_rows", ascending=False), kinds
+    kinds = a.groupby(["category", "kind"]).size().rename("n").reset_index().sort_values(["category", "n", "kind"], ascending=[True, False, True], kind="stable")
+    return g, overall.sort_values(["n_rows", "category"], ascending=[False, True], kind="stable"), kinds
 
 
 def antenna_history(rows, tabs):
@@ -72,7 +72,7 @@ def antenna_history(rows, tabs):
     if len(ah):
         cnt = ref.groupby(["antenna", "year", "config"]).track_id.nunique()
         ah["n_refant_avoid"] = [int(cnt.get((x, y, c), 0)) for x, y, c in zip(ah.antenna, ah.year, ah.config)]
-        ah = ah.sort_values(["year", "config", "frac_tracks"], ascending=[True, True, False])
+        ah = ah.sort_values(["year", "config", "frac_tracks", "antenna"], ascending=[True, True, False, True], kind="stable")
     return ah
 
 
