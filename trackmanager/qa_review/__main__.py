@@ -1,6 +1,6 @@
 """python -m trackmanager.qa_review <command>
 
-  build-reference --config qa_review.yaml [--docs-dir DIR] [--offline] [--products-limit N]
+  build-reference --config qa_review.yaml [--docs-dir DIR] [--offline] [--products-limit N] [--jobs N]
         build a new reference bundle (and the generated docs); `current` moves if it validates
   docs --bundle DIR|--config qa_review.yaml --docs-dir DIR
         regenerate rfi_frequencies.md / corpus_summary.md / thresholds.yaml from a bundle
@@ -33,6 +33,7 @@ def main(argv=None) -> int:
     b.add_argument("--docs-dir")
     b.add_argument("--offline", action="store_true", help="no NRAO TAP queries; use cached archive answers only")
     b.add_argument("--products-limit", type=int)
+    b.add_argument("--jobs", type=int, default=1, help="processes for the product metrics (default 1)")
     d = sub.add_parser("docs")
     d.add_argument("--bundle")
     d.add_argument("--config")
@@ -55,7 +56,7 @@ def main(argv=None) -> int:
 
     if a.cmd == "build-reference":
         cfg = reference.load_config(a.config)
-        bundle = reference.build(cfg, offline=a.offline, products_limit=a.products_limit)
+        bundle = reference.build(cfg, offline=a.offline, products_limit=a.products_limit, jobs=a.jobs)
         if a.docs_dir:
             for p in docs_gen.write_docs(bundle, a.docs_dir):
                 print(f"wrote {p}")

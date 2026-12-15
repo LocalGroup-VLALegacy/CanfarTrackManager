@@ -123,3 +123,21 @@ def test_latest_iterations_only(tmp_path):
     got = {p.name for p in ref.latest_iterations(sorted(tmp_path.iterdir()))}
     assert got == {f"{eb}_speclines_products-2.tar", f"{eb}_continuum_products.tar",
                    "other_eb.eb3_speclines_products-10.tar", "trackdir"}
+
+
+def test_warm_metrics_parallel_and_broken_tar(products, tmp_path):
+    import tarfile
+    from trackmanager.qa_review import reference as ref
+    good = tmp_path / f"M31_A_{SDM}_speclines_products.tar"
+    with tarfile.open(good, "w") as t:
+        t.add(products / "products", arcname="products")
+    bad = tmp_path / f"M31_A_{SDM}_continuum_products.tar"
+    bad.write_bytes(good.read_bytes()[:700])          # truncated mid-member
+    cache = ref.FileCache(tmp_path / "cache")
+    logged = []
+    errors = ref.warm_metrics(cache, [good, bad], jobs=2, log=logged.append)
+    assert (tmp_path / "cache" / "metrics" / (ref._key(good) + ".json")).exists()
+    assert set(errors) <= {str(bad)}
+    # a second run finds everything that succeeded cached
+    ref.warm_metrics(cache, [good], jobs=2, log=logged.append)
+    assert "1 cached, 0 to compute" in logged[-1] or "1 cached, 0 to compute" in " ".join(logged)

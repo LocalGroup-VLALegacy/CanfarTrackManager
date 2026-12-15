@@ -140,6 +140,39 @@ def latest_iterations(srcs: list[Path], log=None) -> list[Path]:
     return sorted(keep + latest)
 
 
+def _metrics_one(args):
+    """Worker of warm_metrics (top level, so a process pool can pickle it)."""
+    cache_root, src = args
+    try:
+        FileCache(cache_root).get(Path(src), product_metrics.compute, kind="metrics", fmt="json")
+        return src, None
+    except Exception as e:      # e.g. a truncated tar: reported, and the build goes on without it
+        return src, f"{type(e).__name__}: {e}"[:300]
+
+
+def warm_metrics(cache: "FileCache", srcs: list[Path], jobs: int, log=print) -> dict[str, str]:
+    """Compute the metrics of every uncached product set with `jobs` processes, largest tars first
+    (so the pool does not end on one long tar). Cache writes are atomic, so an interrupted run
+    resumes where it stopped. Returns {source: error} for the sets that failed."""
+    from concurrent.futures import ProcessPoolExecutor, as_completed
+    have = {f.name[:-5] for f in (cache.root / "metrics").glob("*.json")} if (cache.root / "metrics").is_dir() else set()
+    todo = [x for x in srcs if _key(x) not in have]
+    todo.sort(key=lambda x: x.stat().st_size if x.is_file() else 0, reverse=True)
+    log(f"products: {len(srcs) - len(todo)} cached, {len(todo)} to compute with {jobs} process(es)")
+    errors, t0 = {}, time.time()
+    import multiprocessing as mp
+    with ProcessPoolExecutor(max_workers=jobs, mp_context=mp.get_context("spawn")) as pool:   # no fork of a threaded parent
+        futs = [pool.submit(_metrics_one, (str(cache.root), str(x))) for x in todo]
+        for i, f in enumerate(as_completed(futs), 1):
+            src, err = f.result()
+            if err:
+                errors[src] = err
+                log(f"products: FAILED {Path(src).name}: {err}")
+            if i % 25 == 0 or i == len(todo):
+                log(f"products: {i}/{len(todo)} done, {time.time() - t0:.0f} s, {len(errors)} failed")
+    return errors
+
+
 def _git_commit() -> str:
     try:
         return subprocess.run(["git", "rev-parse", "HEAD"], cwd=Path(__file__).parent, capture_output=True,
@@ -174,7 +207,7 @@ def _new_bundle_dir(root: Path) -> Path:
 
 
 # ---- build ----------------------------------------------------------------------------------------
-def build(cfg: dict, log=print, offline: bool = False, products_limit: int | None = None) -> Path:
+def build(cfg: dict, log=print, offline: bool = False, products_limit: int | None = None, jobs: int = 1) -> Path:
     """Build a new bundle; returns its folder. `current` moves only if it validates."""
     import numpy as np
     import pandas as pd
@@ -198,10 +231,18 @@ def build(cfg: dict, log=print, offline: bool = False, products_limit: int | Non
     # 2. product sets: metrics (cached per tar) and their exact SPW tables
     srcs = latest_iterations(product_sources(cfg["inputs"]["products"], cfg.get("products_settle_minutes", 30), log),
                              log)[:products_limit]
+    failed = warm_metrics(cache, srcs, jobs, log) if jobs > 1 else {}
     metrics = {}
     for s in srcs:
-        log(f"products: {s.name}")
-        metrics[s.name] = cache.get(s, product_metrics.compute, kind="metrics", fmt="json")
+        if str(s) in failed:
+            continue
+        if jobs <= 1:
+            log(f"products: {s.name}")
+        try:
+            metrics[s.name] = cache.get(s, product_metrics.compute, kind="metrics", fmt="json")
+        except Exception as e:      # a truncated tar must not end the build
+            failed[str(s)] = f"{type(e).__name__}: {e}"[:300]
+            log(f"products: FAILED {s.name}: {failed[str(s)]}")
     mapper = FreqMapper(root / "cache" / "tap", tap_url=cfg["tap_url"], offline=offline)
     for name, m in metrics.items():
         if m.get("sdm") and m.get("spw", {}).get("status") == "COMPLETE":
@@ -263,11 +304,12 @@ def build(cfg: dict, log=print, offline: bool = False, products_limit: int | Non
               "rows_applied_non_template": int((rows.applied & ~rows.is_template).sum()),
               "rows_spw_unparsed": int((~rows.spw_parse_ok).sum()),
               "intervals": int(len(ivals)), "flag_bands": int(len(flag_bands)), "survey_scans": len(scans),
-              "survey_bands": int(len(survey_bands)), "product_sets": len(metrics),
+              "survey_bands": int(len(survey_bands)), "product_sets": len(metrics), "product_sets_failed": len(failed),
               "tracks_unmapped": int(sum(1 for t, s in tables.values() if t is None))}
     manifest = {"id": out.name, "built": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
                 "code_commit": _git_commit(), "config": {k: v for k, v in cfg.items() if k != "inputs"},
-                "inputs": _inputs_record(cfg), "counts": counts, "tap_errors": mapper.errors}
+                "inputs": _inputs_record(cfg), "counts": counts, "tap_errors": mapper.errors,
+                "product_errors": {Path(k).name: v for k, v in failed.items()}}
     prev = current(root)
     valid, problems, diff = validate(counts, survey_bands, read_json(prev / "manifest.json") if prev else None,
                                      manifest["inputs"])
