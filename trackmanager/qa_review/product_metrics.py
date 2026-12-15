@@ -41,7 +41,7 @@ from . import flag_corpus as fc
 from .spw_freq import intervals, load_spw_definitions, table_from_spw_definitions
 
 # Bump when a section's output changes: cached metrics of an older version are recomputed.
-METRICS_VERSION = 3
+METRICS_VERSION = 4
 # A CanfarTrackManager iteration folder: calibrated/products/<EB>/iter_<n>/
 ITER_DIR = re.compile(r"^iter_(\d+)$")
 
