@@ -48,15 +48,15 @@ def test_candidate_rows_follow_the_guidelines():
         {**rfi, "check": "residual_rfi", "spw": 2, "chan": [40, 40], "persistent": False, "example_fields": ["NGC1"],
          "confidence": "low"},
         {**rfi, "check": "residual_rfi", "spw": 2, "chan": [60, 60], "persistent": False, "confidence": None},
-        {"check": "spw_rfi_dominated", "spw": 3, "frac_pipeline_flagged": 0.3, "frac_rfi_regions": 0.2, "confidence": "low"},
+        {"check": "spw_rfi_dominated", "spw": 3, "frac_pipeline_flagged": 0.3, "frac_rfi_regions": 0.2, "confidence": "medium"},
         {"check": "possible_line", "spw": 7, "chan": [42, 44]}]},
         "calibration": {"findings": [{"check": "bp_amp_outlier", "antenna": "ea14", "spw": 0, "z": 6.0},
-                                     {"check": "bp_channel_spike", "spw": 1, "chan": [5, 6], "z": 9.0, "confidence": "low"},
+                                     {"check": "bp_channel_spike", "spw": 1, "chan": [5, 6], "z": 9.0},
                                      {"check": "gain_scatter_outlier", "antenna": "ea11", "z": 7.0, "confidence": "medium"}]}}
     rows = pilot.candidate_rows(chk)
     assert [(r["spw"], r["field"], r["antenna"], r["confidence"]) for r in rows] == [
-        ("6:6~10", "", "", "high"), ("2:39~41", "NGC1", "", "low"), ("3", "", "", "low"),
-        ("1:4~7", "", "", "low"), ("", "", "ea11", "medium")]
+        ("6:6~10", "", "", "high"), ("2:39~41", "NGC1", "", "low"), ("3", "", "", "medium"),
+        ("", "", "ea11", "medium")]
     assert rows[0]["desc"] == "rfi: 1176.0-1177.0 MHz (GPS), z 40, 3/4 targets (confidence: high)"
 
 
@@ -68,7 +68,11 @@ def test_confidence_tiers():
     fs = [reg(50, True, 0.8), reg(50, True, 0.1, ("calibrator",)), reg(50, True, 0.1), reg(20, True, 0.9),
           reg(10, False, 0.1), reg(12, False, 0.1), reg(9, False, 0.1), {"check": "possible_line"}]
     rc._rfi_confidence(fs, th)
-    assert [f.get("confidence") for f in fs] == ["high", "high", "medium", "medium", "low", "low", None, None]
+    assert [f.get("confidence") for f in fs] == ["high", "high", "medium", "medium", None, "low", None, None]
+    spike = lambda z: {"check": "bp_channel_spike", "spw": 0, "chan": [3, 3], "z": z}
+    weak, strong = spike(9.0), spike(40.0)
+    rc._bp_spike_support(fs, [weak, strong], th)
+    assert fs[4]["confidence"] == "high" and fs[4]["bp_spike_z"] == 40.0 and "supports_region" not in weak
     cal = [{"check": "delay_outlier", "antenna": "ea01"}, {"check": "gain_scatter_outlier", "antenna": "ea01"},
            {"check": "gain_scatter_outlier", "antenna": "ea02"}, {"check": "bp_amp_outlier", "antenna": "ea02"},
            {"check": "bp_amp_outlier", "antenna": "ea03"}, {"check": "baseline_outlier", "baseline": "ea01&ea02"}]
@@ -83,4 +87,4 @@ def test_spw_lost_gives_a_low_whole_spw_row():
                                 "C": {"role": "calibrator", "coverage": cov(10)}}}}
     regions = [{"check": "residual_rfi", "spw": 0, "chan": [10, 24]}, {"check": "residual_rfi", "spw": 1, "chan": [3, 4]}]
     out = rc._spw_lost(m, regions, rc.DEFAULT_THRESHOLDS)
-    assert [(f["spw"], f["frac_pipeline_flagged"], f["frac_rfi_regions"], f["confidence"]) for f in out] == [(0, 0.25, 0.15, "low")]
+    assert [(f["spw"], f["frac_pipeline_flagged"], f["frac_rfi_regions"], f["confidence"]) for f in out] == [(0, 0.25, 0.15, "medium")]

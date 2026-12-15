@@ -41,7 +41,7 @@ from . import flag_corpus as fc
 from .spw_freq import intervals, load_spw_definitions, table_from_spw_definitions
 
 # Bump when a section's output changes: cached metrics of an older version are recomputed.
-METRICS_VERSION = 4
+METRICS_VERSION = 5
 # A CanfarTrackManager iteration folder: calibrated/products/<EB>/iter_<n>/
 ITER_DIR = re.compile(r"^iter_(\d+)$")
 
@@ -417,7 +417,8 @@ def _spikes(chan, freq_ghz, y, w=15, k=6.0, min_frac=0.05):
         return []
     med = _running_median(y, min(w, max(5, len(y) // 4)))
     resid = y - med
-    sig = 1.4826 * np.nanmedian(np.abs(resid - np.nanmedian(resid))) or 1e-12
+    # the same floor as _chan_z: a flat bandpass gives a MAD of ~0 and absurd z
+    sig = max(1.4826 * float(np.nanmedian(np.abs(resid - np.nanmedian(resid)))), 1e-3 * abs(float(np.nanmedian(y))), 1e-12)
     z = resid / sig
     hit = (z > k) & (resid > min_frac * np.abs(med))
     out, cur = [], None

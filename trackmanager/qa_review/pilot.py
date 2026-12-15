@@ -102,7 +102,8 @@ def candidate_rows(chk: dict) -> list[dict]:
         known = f" ({', '.join(f['known_sources'])})" if f.get("known_sources") else ""
         seen = (f"{f.get('n_target_fields_hit', 0)}/{f.get('n_target_fields_observed', 0)} targets"
                 + (", calibrator" if "calibrator" in f.get("roles", []) else ""))
-        add(f, f"rfi:{where}{known}, z {f['max_z']:.0f}, {seen}",
+        bp = f", bandpass spike z {f['bp_spike_z']:.0f}" if f.get("bp_spike_z") else ""
+        add(f, f"rfi:{where}{known}, z {f['max_z']:.0f}, {seen}{bp}",
             spw=f"{f['spw']}:{max(c0 - 1, 0)}~{c1 + 1}",
             field="" if f.get("persistent") else ",".join(f.get("example_fields", [])))
     gains: dict[str, dict] = {}
@@ -110,10 +111,7 @@ def candidate_rows(chk: dict) -> list[dict]:
         ant, k = f.get("antenna", ""), f["check"]
         if not f.get("confidence"):
             continue
-        if k == "bp_channel_spike":
-            c0, c1 = f["chan"]
-            add(f, f"bandpass: channel spike on all antennas, z {f.get('z', 0):.0f}", spw=f"{f['spw']}:{max(c0 - 1, 0)}~{c1 + 1}")
-        elif k == "bp_phase_outlier":
+        if k == "bp_phase_outlier":
             add(f, f"bad_antenna: bandpass phase, z {f['z']:.0f}", antenna=ant, spw=str(f["spw"]))
         elif k in ("delay_outlier", "calibrator_antenna_amp"):
             add(f, "bad_antenna: " + ("delay" if k == "delay_outlier" else "calibrator amplitude") + f", z {abs(f['z'] or 0):.0f}",

@@ -149,17 +149,18 @@ check is reported as *not done*, never as passed. Products made before 2026-12 h
 
     | Confidence | Rule | Per track | Flagged by reviewers |
     |---|---|---|---|
-    | high | persistent, max z ≥ `rfi_high_z` (30), in ≥ half the targets or on a calibrator | 1.6 | 30% |
+    | high | persistent, max z ≥ `rfi_high_z` (30), in ≥ half the targets or on a calibrator; or on the channels of a `bp_channel_spike` with z ≥ `bp_spike_z` (15) | 1.6 | 30% |
     | medium | persistent, max z ≥ `rfi_medium_z` (15) | 2.8 | 9% |
-    | low | the `rfi_low_rows` (2) strongest of the rest | 2 | 6% |
-    | none: report only | the rest | 17 | 1% |
+    | low | the `rfi_low_rows` (1) strongest of the rest | 1 | 6–8% |
+    | none: report only | the rest | 18 | 1% |
 
-    Propose high and medium regions; add the low ones for the reviewer to judge. Most other
+    Propose high and medium regions; the one low region is for the reviewer to judge. Most other
     reviewer RFI rows flag a whole SPW in one field and scan: RFI confined in time, which the
     time-averaged spectra don't localize.
   - **SPW mostly lost** (`spw_rfi_dominated`): when the median target has lost ≥ `spw_lost_frac`
-    (40%) of the SPW to pipeline flags and RFI regions, propose the whole SPW at low confidence.
-    Reviewers flag such SPWs whole in fewer than 1 in 10 cases; they usually flag the regions.
+    (40%) of the SPW to pipeline flags and RFI regions, propose the whole SPW at medium
+    confidence. Its rows match reviewers' rows better than medium RFI regions (mean 0.11 against
+    0.04), though reviewers often flag only the regions.
     - `persistent`: seen on a calibrator, or in at least `spike_min_fields` (2) of the target
       fields that observed that SPW *and* at least `spike_min_fields_frac` of them. With one to
       three targets, a spike in a single target is not persistent: check `time` for a burst.
@@ -216,9 +217,11 @@ check is reported as *not done*, never as passed. Products made before 2026-12 h
   Proposing to tick an existing template row is better than writing a new row for the same
   channels.
 - **Calibrators first.** RFI on the bandpass or flux calibrator corrupts every target through the
-  bandpass. A `bp_channel_spike` (a spike in the array-median bandpass) needs a row on its
-  channels, all antennas. Its confidence is low: reviewers usually cover it with the calibrator's
-  RFI region instead.
+  bandpass. A strong `bp_channel_spike` (a spike in the array-median bandpass, z ≥ `bp_spike_z`)
+  is RFI on the bandpass calibrator that the pipeline left. It raises the RFI region on its
+  channels to high confidence but is not a row by itself. Weak spikes are reported only. Most are
+  one recurring channel: SPW 16, channel 58 (1046 MHz) in 20A-346 A-configuration continuum
+  tracks, z about 10, which reviewers never flagged.
 - **Scans that vary** (`scan_variability`; `scan_var_ratio`, `scan_var_max_base`). A scan whose
   channel-averaged amplitude scatters far more than the field's quiet scans (both correlations).
   Judged only on fields bright enough that the amplitude is not noise. Report it; propose field +
@@ -295,9 +298,10 @@ check is reported as *not done*, never as passed. Products made before 2026-12 h
   `[AGENT]`. Use the finding's `confidence`:
   - high: `baseline_outlier`; RFI regions as in §3.2;
   - medium: an antenna named by two check families (bandpass, delay, gain, calibrator amplitude);
-  - low: an antenna named by one family; `bp_channel_spike`; `spw_rfi_dominated`.
+  - medium: `spw_rfi_dominated`;
+  - low: an antenna named by one family.
 
-  `bp_amp_outlier` and `scan_variability` are reported, not proposed: their rows rarely matched
+  `bp_amp_outlier`, `bp_channel_spike` and `scan_variability` are reported, not proposed: their rows rarely matched
   reviewers' (0.013, 0.007). A few low rows are fine. The reviewer decides whether to keep them.
 - **No duplicates.** Don't propose a row already in `manual_flagging.txt` or already in the sheet.
 - **Cite evidence.** Each row carries the findings it rests on.

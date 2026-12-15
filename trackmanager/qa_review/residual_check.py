@@ -44,9 +44,12 @@ DEFAULT_THRESHOLDS = {
     # max z >= rfi_high_z and in >= rfi_high_frac of the targets or on a calibrator; medium =
     # persistent and max z >= rfi_medium_z; low = the rfi_low_rows strongest of the rest; the
     # others are reported only
-    "rfi_high_z": 30.0, "rfi_high_frac": 0.5, "rfi_medium_z": 15.0, "rfi_low_rows": 2,
+    "rfi_high_z": 30.0, "rfi_high_frac": 0.5, "rfi_medium_z": 15.0, "rfi_low_rows": 1,
+    # a bandpass channel spike this strong raises the RFI region on its channels to high (RFI on the
+    # bandpass calibrator that the pipeline left); weaker spikes are reported only
+    "bp_spike_z": 15.0,
     # an SPW losing at least this fraction of its channels (pipeline flags in the median target,
-    # plus RFI regions) gets a low-confidence whole-SPW row
+    # plus RFI regions) gets a medium-confidence whole-SPW row
     "spw_lost_frac": 0.4,
 }
 
@@ -141,8 +144,6 @@ def _calibration_confidence(findings: list[dict]) -> None:
         k = f["check"]
         if k == "baseline_outlier":
             f["confidence"] = "high"          # matches reviewers' rows at 0.81
-        elif k == "bp_channel_spike":
-            f["confidence"] = "low"
         elif k in ANTENNA_FAMILY and k != "bp_amp_outlier":
             f["confidence"] = "medium" if len(fams[f["antenna"]]) >= 2 else "low"
 
@@ -231,9 +232,23 @@ def _rfi_confidence(findings: list[dict], th) -> None:
         f["confidence"] = "low"
 
 
+def _bp_spike_support(rfi: list[dict], cal: list[dict], th) -> None:
+    """A strong bandpass channel spike on an RFI region's channels raises the region to high
+    confidence. bp_channel_spike alone gives no row: across the benchmark its rows matched no
+    reviewer row, and most were one recurring weak channel."""
+    for s in cal:
+        if s["check"] != "bp_channel_spike" or (s.get("z") or 0) < th["bp_spike_z"]:
+            continue
+        for f in rfi:
+            if f["check"] == "residual_rfi" and f["spw"] == s["spw"] \
+                    and f["chan"][0] <= s["chan"][1] + 1 and f["chan"][1] >= s["chan"][0] - 1:
+                f["confidence"], f["bp_spike_z"] = "high", s["z"]
+                s["supports_region"] = f["chan"]
+
+
 def _spw_lost(metrics: dict, findings: list[dict], th) -> list[dict]:
     """SPWs mostly lost to the pipeline's flags (median target field) and RFI regions: a whole-SPW
-    row, low confidence (reviewers usually flag the regions instead)."""
+    row, medium confidence (its rows match reviewers' better than medium RFI regions)."""
     import statistics
     present: dict[int, list[float]] = defaultdict(list)
     nchan: dict[int, int] = {}
@@ -253,7 +268,7 @@ def _spw_lost(metrics: dict, findings: list[dict], th) -> list[dict]:
         flagged, rfi = 1 - statistics.median(fr), len(chans[spw]) / nchan[spw]
         if flagged + rfi >= th["spw_lost_frac"] and chans[spw]:
             out.append({"check": "spw_rfi_dominated", "spw": spw, "frac_pipeline_flagged": round(flagged, 3),
-                        "frac_rfi_regions": round(rfi, 3), "confidence": "low",
+                        "frac_rfi_regions": round(rfi, 3), "confidence": "medium",
                         "evidence": ["spectra.fields.*.coverage", "residual_rfi"]})
     return out
 
@@ -380,7 +395,9 @@ OPTIONAL_PRODUCTS = ("weight_outliers.json", "uvresid_plots/")
 
 def run(metrics: dict, reference=None, thresholds=None) -> dict:
     th = {**DEFAULT_THRESHOLDS, **(thresholds or {})}
+    rfi, cal = residual_rfi(metrics, reference, th), calibration(metrics, th)
+    _bp_spike_support(rfi["findings"], cal["findings"], th)
     return {"sdm": metrics.get("sdm"), "flags_applied": flags_applied(metrics),
-            "residual_rfi": residual_rfi(metrics, reference, th), "calibration": calibration(metrics, th),
+            "residual_rfi": rfi, "calibration": cal,
             "coverage": coverage(metrics, th), "time": time_checks(metrics, th), "weights": weights(metrics), "setup_fit": setup_fit(metrics),
             "pipeline": pipeline_notices(metrics)}
