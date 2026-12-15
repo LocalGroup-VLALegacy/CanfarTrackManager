@@ -3,9 +3,10 @@
 This document is for whoever reviews one calibrated iteration of a track. That can be the review
 agent or a human reviewer. It covers what to look at, what counts as a problem, how to propose
 flags, and how to choose a verdict.
-- Numbers live in the reference bundle: thresholds in `thresholds.yaml`, RFI frequencies in
-  `rfi_frequencies.md`, corpus statistics in `corpus_summary.md`. This document names them by key,
-  so it stays valid when the bundle is rebuilt.
+- Numbers live in the reference bundle (`<reference_root>/reference/current/`; for VVINGS,
+  `/arc/projects/VVINGS/qa_review/reference/current/`): thresholds in `thresholds.yaml`, and in
+  `docs/` the RFI frequencies (`rfi_frequencies.md`) and corpus statistics (`corpus_summary.md`).
+  This document names them by key, so it stays valid when the bundle is rebuilt.
 - How the bundle is built: `README.md`.
 
 ## 1. Scope

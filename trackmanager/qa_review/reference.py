@@ -37,7 +37,7 @@ import yaml
 
 from ..store import read_json, write_json
 from . import flag_corpus as fc
-from . import other_stats, product_metrics, residual_check, rfi_reference, rfi_stats
+from . import docs_gen, other_stats, product_metrics, residual_check, rfi_reference, rfi_stats
 from .spw_freq import FreqMapper, choose_schemes, setup_summary, table_from_tap_row
 
 BUNDLE_FILES = ["manifest.json", "flags_normalized.parquet", "flag_tabs.parquet", "flag_intervals.parquet",
@@ -316,6 +316,8 @@ def build(cfg: dict, log=print, offline: bool = False, products_limit: int | Non
     manifest.update(valid=valid, validation_problems=problems, diff_vs_previous=diff,
                     previous=prev.name if prev else None)
     write_json(out / "manifest.json", manifest)
+    for p in docs_gen.write_docs(out):      # <bundle>/docs/, before `current` can point here
+        log(f"wrote {p}")
     if valid:
         link = root / "reference" / "current"
         tmp = root / "reference" / ".current.tmp"

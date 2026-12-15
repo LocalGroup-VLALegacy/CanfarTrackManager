@@ -188,20 +188,21 @@ Layout in the project space, configurable as `qa_review.reference_root`:
       antenna_history.csv       per antenna × year/config: flag rate, refant-avoid count
       track_metrics_summary.csv one row per reviewed product set (from metrics.json)
       thresholds.yaml           the numeric triggers guidelines.md refers to (+ the percentile they came from)
+      docs/                     rfi_frequencies.md, corpus_summary.md: generated from this bundle
     current -> 2026-12-13       symlink, switched only after a build completes and validates
 ```
 
 - **What the agent reads:** only `reference/current/` (through `rfi_stats.lookup`,
   `thresholds.yaml` and so on). Each `agent_review.json` records the bundle version it used, so a
   review can be reproduced against the reference it saw.
-- **The repo keeps the human-readable layer:**
-  - `docs/qa_review/guidelines.md` (written by hand; it names thresholds by key, e.g.
-    `ant_flag_frac_vs_median`, rather than hard-coding numbers);
-  - the generated `rfi_frequencies.md` and `corpus_summary.md`, regenerated from a bundle and
-    stamped with its version;
-  - a small `docs/qa_review/thresholds.yaml` snapshot, so the guidelines and tests don't depend on
-    `/arc`.
-  - Large tables never go in the repo.
+- **The repo keeps only what is written by hand:** this plan and `docs/qa_review/guidelines.md`,
+  which names thresholds by key (e.g. `ant_flag_frac_vs_median`) rather than hard-coding numbers.
+- **The generated docs live in each bundle** (`reference/<date>/docs/`, read through
+  `reference/current/docs/`): `rfi_frequencies.md` and `corpus_summary.md`, stamped with the
+  bundle id. They describe one project's data, change with every build, and so match the bundle
+  the agent reads; compare two builds with `diff reference/<old>/docs reference/<new>/docs`.
+  (Decided 2026-12-15; the first draft kept them, and a thresholds snapshot, in the repo.)
+- Tables, generated docs and thresholds never go in the repo.
 - **Refresh cadence:** run by hand for now (new workbook exports, a batch of transferred products).
   Later, the controller can flag the bundle as stale once N new tracks reach DONE since the last
   build (shown on the dashboard), without rebuilding it automatically.
@@ -240,8 +241,8 @@ Layout in the project space, configurable as `qa_review.reference_root`:
   - category frequencies;
   - antenna history;
   - and what the 17 product sets show.
-- These are regenerated with `python -m trackmanager.qa_review report`, so the guidelines' numbers
-  update as more products arrive.
+- Every `build-reference` writes them into its bundle's `docs/`; `python -m trackmanager.qa_review
+  docs --bundle DIR` regenerates them after a generator change.
 
 ### 3. Tests (`tests/test_qa_review_*.py`, small synthetic fixtures under `tests/fixtures/qa_review/`)
 

@@ -2,8 +2,8 @@
 
   build-reference --config qa_review.yaml [--docs-dir DIR] [--offline] [--products-limit N] [--jobs N]
         build a new reference bundle (and the generated docs); `current` moves if it validates
-  docs --bundle DIR|--config qa_review.yaml --docs-dir DIR
-        regenerate rfi_frequencies.md / corpus_summary.md / thresholds.yaml from a bundle
+  docs --bundle DIR|--config qa_review.yaml [--docs-dir DIR]
+        regenerate rfi_frequencies.md / corpus_summary.md in <bundle>/docs/ (or a copy in DIR)
   metrics <products tar or folder> [--out metrics.json]
         the numbers of one product set
   check <products tar or folder> [--config qa_review.yaml] [--out checks.json]
@@ -30,14 +30,14 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("build-reference")
     b.add_argument("--config", required=True)
-    b.add_argument("--docs-dir")
+    b.add_argument("--docs-dir", help="also copy the docs here (they are always written to <bundle>/docs/)")
     b.add_argument("--offline", action="store_true", help="no NRAO TAP queries; use cached archive answers only")
     b.add_argument("--products-limit", type=int)
     b.add_argument("--jobs", type=int, default=1, help="processes for the product metrics (default 1)")
     d = sub.add_parser("docs")
     d.add_argument("--bundle")
     d.add_argument("--config")
-    d.add_argument("--docs-dir", required=True)
+    d.add_argument("--docs-dir", help="a copy elsewhere (default: <bundle>/docs/)")
     m = sub.add_parser("metrics")
     m.add_argument("src")
     m.add_argument("--out")

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build a qa_review reference bundle inside a headless session (or anywhere).
-#   bash run_qa_reference.sh <qa_review.yaml> [build-reference options, e.g. --jobs 8 --docs-dir DIR]
+#   bash run_qa_reference.sh <qa_review.yaml> [build-reference options, e.g. --jobs 8]
 # Installs the `qa-review` extra (numpy, pandas, openpyxl, pyarrow) into the repo's shared
 # .pydeps/py<ver>-qareview/ when the image lacks it. Logs to <reference_root>/logs/.
 set -euo pipefail
@@ -21,7 +21,7 @@ if (( ${#NEED[@]} )); then
     export PYTHONPATH="$DEPS:${PYTHONPATH:-}"
 fi
 export PYTHONPATH="$REPO:${PYTHONPATH:-}"
-cd "$REPO"   # relative options (e.g. --docs-dir docs/qa_review) resolve in the repo, not the session home
+cd "$REPO"   # relative options resolve in the repo, not the session home
 echo "$(date -u +%FT%TZ) qa_review build on $(hostname) session ${skaha_sessionid:-?}; $("$PY" -V 2>&1); $(nproc) cpus; commit $(git -C "$REPO" rev-parse --short HEAD 2>/dev/null)"
 "$PY" -u -m trackmanager.qa_review build-reference --config "$CONFIG" "$@"
 echo "$(date -u +%FT%TZ) done"

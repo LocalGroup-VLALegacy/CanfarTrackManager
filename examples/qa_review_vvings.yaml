@@ -1,5 +1,7 @@
 # Reference bundle for the QA review of VVINGS / LGLBS tracks (trackmanager/qa_review; docs/qa_review/README.md).
-#   python -m trackmanager.qa_review build-reference --config examples/qa_review_vvings.yaml --docs-dir docs/qa_review
+#   python -m trackmanager.qa_review build-reference --config examples/qa_review_vvings.yaml --jobs 8
+#   (headless: scripts/submit_qa_reference.sh examples/qa_review_vvings.yaml --jobs 8)
+# The generated docs go to <reference_root>/reference/<date>/docs/.
 reference_root: /arc/projects/VVINGS/qa_review
 tap_url: https://data-query.nrao.edu/tap
 inputs:
