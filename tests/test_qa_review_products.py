@@ -412,3 +412,23 @@ def test_time_to_scan():
     scans = [(2, 100.0, 200.0), (3, 400.0, 500.0)]
     assert pm.time_to_scan(150, scans) == 2 and pm.time_to_scan(450, scans) == 3
     assert pm.time_to_scan(300, scans) is None and pm.time_to_scan(230, scans) == 2
+
+
+def test_scan_variability(tmp_path):
+    """A scan whose amplitude varies 4x more than the field's quiet scans is found, in both
+    correlations; a noise-dominated field is not judged."""
+    from trackmanager.qa_review import residual_check as rc
+    d = tmp_path / "products" / "scan_plots_txt"
+    d.mkdir(parents=True)
+    rng = np.random.default_rng(1)
+    for field, level, noisy in (("NGC1", 1.0, 0.05), ("NGC2", 0.01, 0.6)):
+        for scan in (2, 4, 6, 8, 10):
+            rows = []
+            for i in range(30):
+                for corr in ("RR", "LL"):
+                    s_ = noisy * (4 if (field == "NGC1" and scan == 8) else 1)
+                    rows.append((0, scan, 5e9 + scan * 1000 + i * 5, corr, round(level * (1 + s_ * rng.standard_normal()), 5)))
+            (d / f"field_{field}_amp_time.scan_{scan}.ecsv").write_text(_ecsv(["spw", "scan", "time", "corr", "amp"], rows))
+    m = pm.compute(tmp_path, sections=["time"])
+    f = [x for x in rc.time_checks(m)["findings"] if x["check"] == "scan_variability"]
+    assert [(x["field"], x["scans"], x["spws"]) for x in f] == [("NGC1", [8], [0])]

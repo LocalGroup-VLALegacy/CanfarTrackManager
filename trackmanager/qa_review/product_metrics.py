@@ -781,7 +781,28 @@ def time_outliers(p: Products, k: float = 8.0) -> dict:
                 m["corrs"].add(corr)
             else:
                 merged.append({"t0": t, "t1": t, "scan": scan, "spws": {spw}, "corrs": {corr}, "max_abs_z": abs(z)})
-        out[field] = {"role": fc.field_role(field),
+        # scan-level variability: each scan's scatter (std / level of the channel-averaged amplitude)
+        # against the field's quiet scans (25th percentile over scans), per SPW and correlation
+        var = []
+        if d.scan.nunique() >= 4:
+            st = []
+            for (scan, spw, corr), g in d.groupby(["scan", "spw", "corr"]):
+                y = g.y.to_numpy(float)
+                lvl = float(np.median(y))
+                if len(y) >= 5 and lvl:
+                    st.append((int(scan), int(spw), str(corr), float(np.std(y)) / abs(lvl)))
+            by = defaultdict(list)
+            for scan, spw, corr, v in st:
+                by[(spw, corr)].append((scan, v))
+            for (spw, corr), xs in by.items():
+                if len(xs) < 4:
+                    continue
+                base = float(np.percentile([v for _, v in xs], 25))
+                for scan, v in xs:
+                    if base and v / base >= 2.0:
+                        var.append({"scan": scan, "spw": spw, "corr": corr, "scatter": round(v, 4),
+                                    "base": round(base, 4), "ratio": round(v / base, 2)})
+        out[field] = {"role": fc.field_role(field), "scan_variability": var,
                       "events": [{"start": mjds_to_casa(m["t0"]), "end": mjds_to_casa(m["t1"]), "scan": m["scan"],
                                   "spws": sorted(m["spws"]), "corrs": sorted(m["corrs"]), "max_abs_z": m["max_abs_z"]}
                                  for m in merged]}

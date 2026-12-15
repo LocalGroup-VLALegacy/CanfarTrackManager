@@ -132,7 +132,16 @@ check is reported as *not done*, never as passed. Products made before 2026-12 h
 
 ### 3.2 RFI
 
-- **Residual spikes** (`residual_rfi`). These are narrow spikes still in the averaged spectra.
+- **Residual RFI regions** (`residual_rfi`). Reviewers flag the extent of an RFI feature, not its
+  individual spikes. A region joins, within an SPW:
+  - spikes still in the averaged spectra;
+  - deviations of either sign at the edges of channels the pipeline already flagged (a dip next
+    to a flagged gap is leftover RFI too);
+  - the pipeline's partial flags themselves (`has_gap`): gaps separated by short islands of data.
+
+  Propose the region's channel range ±1 channel; flagging channels that are already flagged costs
+  nothing. A gap that the pipeline flagged cleanly, with nothing left at its edges, is not a
+  region.
   - Rank them by `persistent`, then by `reference_max_occ` (how often reviewers flag that
     frequency), then by `n_fields`.
     - `persistent`: seen on a calibrator, or in at least `spike_min_fields` (2) of the target
@@ -193,8 +202,14 @@ check is reported as *not done*, never as passed. Products made before 2026-12 h
 - **Calibrators first.** RFI on the bandpass or flux calibrator corrupts every target through the
   bandpass. `bp_channel_spike` (a spike in the array-median bandpass) is the strongest single
   reason to RESTART with a flag.
-- **Time-limited RFI.** Events in `time` (k-sigma bursts in channel-averaged amplitude). Propose a
-  row with the field, scan and the event's start/end, widened by one integration each side.
+- **Scans that vary** (`scan_variability`; `scan_var_ratio`, `scan_var_max_base`). A scan whose
+  channel-averaged amplitude scatters far more than the field's quiet scans (both correlations).
+  Judged only on fields bright enough that the amplitude is not noise. Propose field + scans + SPWs
+  (reviewers write these as "large amp variations").
+- **Time-limited RFI** (`time_burst`: single-integration jumps of at least `time_event_min_z` in
+  at least `time_burst_min_spws` SPWs). Many are scan starts. Look at the field's amp vs time plot;
+  when the event is real, propose a row with the field, scan and the event's start/end, widened by
+  one integration each side.
   Reviewers' time flags are short: about 3 s median for RFI and 4 s for scan-start
   (`corpus_summary.md`, durations).
 
@@ -214,15 +229,25 @@ check is reported as *not done*, never as passed. Products made before 2026-12 h
   - phase jumps and noisy phases in `finalphasegaincal` / `phaseshortgaincal`;
   - amplitude excursions in `finalampgaincal`.
 
-  `worst` gives the time and SPW of the largest step. A single step: propose flagging the antenna
-  for that scan. Persistent scatter: flag the antenna.
+  `bad_solutions` gives the scans and SPWs of the antenna's off solutions. Propose the antenna over
+  that scan range (gain solutions are on calibrator scans; the range covers the targets between)
+  and those SPWs. Flag the whole track only when the off solutions span it.
 - **Calibrator amplitude per antenna** (`calibrator_antenna_amp`: beyond `antenna_amp_z` *and* at
   least `antenna_amp_min_dev`, 10%, from the array). An antenna low on a calibrator is usually a
   bad antenna for the whole track. Cross-check against the
   caltables.
+- **Bad baselines** (`baselines`; `baseline_z`, `baseline_min_dev`, `baseline_min_fields`). A bad
+  baseline sits below the cloud in the calibrator's amp vs uvdist and amp vs antenna plots, and in
+  the residuals; it is often in one correlation only, and often one SPW. The check compares each
+  baseline's median over scans with the SPW's other baselines, per correlation.
+  - `baseline_outlier`: low amplitude on at least two calibrators. Propose `eaA&eaB` with its SPWs,
+    and the correlation when only one is affected.
+  - `baseline_outlier_one_field`: low on one calibrator only. Look at the plots before proposing.
+  - `baseline_high_amp`: high amplitude, usually RFI on a short baseline. Report it; flag it as
+    RFI only when the spectra show it.
 - **Calibrator residuals** (`calibrator_residual_scatter`, `uvresid_scatter_frac`). High residual
-  scatter means a poor model or bad baselines. `worst_baselines` names the candidates; propose
-  baseline rows (`eaNN&eaMM`).
+  scatter means a poor model or bad baselines. `worst_baselines` lists the largest residuals;
+  propose a baseline row only when `baselines` also singles it out.
 - **Visibility weights** (`weights`; ReductionPipeline's port of `find_weight_outliers.py`):
   - `weight_outlier_hub`: in that scan the antenna has outlier (infinite or >100σ) weights to at
     least 90% of the other antennas. Propose the `suggested_row` (scan + antenna + SPWs). These

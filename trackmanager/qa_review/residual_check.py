@@ -35,6 +35,11 @@ DEFAULT_THRESHOLDS = {
     # least this far from them (fraction), on at least this many calibrators (and half of those
     # observing the SPW); one calibrator alone is reported only (often RFI on a short baseline)
     "baseline_z": 8.0, "baseline_min_dev": 0.2, "baseline_min_fields": 2,
+    # a scan whose amplitude scatter is this many times the field's quiet scans (both correlations),
+    # in a field whose quiet scatter is at most scan_var_max_base of its level (not noise-dominated)
+    "scan_var_ratio": 2.5, "scan_var_max_base": 0.25,
+    # single-integration amplitude jumps (time_event_min_z) are reported when they span this many SPWs
+    "time_burst_min_spws": 2,
 }
 
 
@@ -106,6 +111,37 @@ def _baseline_findings(b: dict, th) -> list[dict]:
                 out.append({"check": check, "baseline": bl, "spws": sorted({x["spw"] for x in v[kind]}),
                             "corrs": corrs, "detail": v[kind], "evidence": ["baselines.outliers"]})
     return out
+
+
+def time_checks(metrics: dict, th=DEFAULT_THRESHOLDS) -> dict:
+    """Problems confined in time, which the time-averaged spectra dilute:
+      - scan_variability: scans whose amplitude varies far more than the field's quiet scans
+        (a row: field + scans + SPWs);
+      - time_burst: single-integration jumps across several SPWs (reported only: scan starts,
+        RFI bursts, dropouts)."""
+    t = metrics.get("time", {})
+    if t.get("status") in (None, "UNAVAILABLE"):
+        return {"status": "UNAVAILABLE", "findings": []}
+    out = []
+    for field, v in (t.get("fields") or {}).items():
+        hits = defaultdict(list)
+        for x in v.get("scan_variability", []):
+            if x["ratio"] >= th["scan_var_ratio"] and x["base"] <= th["scan_var_max_base"]:
+                hits[(x["scan"], x["spw"])].append(x)
+        corrs_seen = {x["corr"] for x in v.get("scan_variability", [])} or {"RR", "LL"}
+        both = {k: xs for k, xs in hits.items() if {x["corr"] for x in xs} >= (corrs_seen & {"RR", "LL"})}
+        if both:
+            scans = sorted({k[0] for k in both})
+            out.append({"check": "scan_variability", "field": field, "role": v.get("role"), "scans": scans,
+                        "spws": sorted({k[1] for k in both}), "max_ratio": max(x["ratio"] for xs in both.values() for x in xs),
+                        "detail": [{"scan": k[0], "spw": k[1], "ratios": {x["corr"]: x["ratio"] for x in xs}}
+                                   for k, xs in sorted(both.items())],
+                        "evidence": [f"time.fields.{field}.scan_variability"]})
+        for e in v.get("events", []):
+            if e["max_abs_z"] >= th["time_event_min_z"] and len(e["spws"]) >= th["time_burst_min_spws"]:
+                out.append({"check": "time_burst", "field": field, "role": v.get("role"), **e,
+                            "evidence": [f"time.fields.{field}.events"]})
+    return {"status": "COMPLETE", "findings": out}
 
 
 def residual_rfi(metrics: dict, reference=None, th=DEFAULT_THRESHOLDS) -> dict:
@@ -267,5 +303,5 @@ def run(metrics: dict, reference=None, thresholds=None) -> dict:
     th = {**DEFAULT_THRESHOLDS, **(thresholds or {})}
     return {"sdm": metrics.get("sdm"), "flags_applied": flags_applied(metrics),
             "residual_rfi": residual_rfi(metrics, reference, th), "calibration": calibration(metrics, th),
-            "coverage": coverage(metrics, th), "weights": weights(metrics), "setup_fit": setup_fit(metrics),
+            "coverage": coverage(metrics, th), "time": time_checks(metrics, th), "weights": weights(metrics), "setup_fit": setup_fit(metrics),
             "pipeline": pipeline_notices(metrics)}

@@ -84,6 +84,10 @@ def candidate_rows(chk: dict) -> list[dict]:
         fields = "" if f.get("persistent") else ",".join(f.get("example_fields", []))
         add("residual_rfi", f"RFI {', '.join(f.get('known_sources') or [])}".strip(),
             spw=f"{f['spw']}:{max(c0 - 1, 0)}~{c1 + 1}", field=fields)
+    for f in chk.get("time", {}).get("findings", []):
+        if f["check"] == "scan_variability":
+            add("scan_variability", "amplitude variations", field=f["field"],
+                scan=",".join(str(x) for x in f["scans"]), spw=spws(f["spws"]))
     gains: dict[str, dict] = {}
     for f in chk.get("calibration", {}).get("findings", []):
         ant, spw, k = f.get("antenna", ""), f.get("spw"), f["check"]
