@@ -39,8 +39,12 @@ def _spw_sel(spec: str) -> list[tuple]:
         spw, _, rng = part.partition(":")
         a, _, b = rng.partition("~")
         lo, hi = (spw.split("~") + [spw])[:2]
-        for s in range(int(lo), int(hi) + 1):
-            out.append((s, int(a) if a else None, int(b or a) if a else None))
+        try:
+            spws_ = range(int(lo), int(hi) + 1)
+            a_, b_ = (int(a), int(b or a)) if a and a != "*" else (None, None)
+        except ValueError:          # '*' or a malformed sheet entry: not a selection we can score
+            continue
+        out += [(s, a_, b_) for s in spws_]
     return out
 
 
@@ -48,7 +52,10 @@ def _ints(spec: str) -> list[int]:
     out = []
     for part in [p.strip() for p in (spec or "").split(",") if p.strip()]:
         lo, _, hi = part.partition("~")
-        out += list(range(int(lo), int(hi or lo) + 1))
+        try:
+            out += list(range(int(lo), int(hi or lo) + 1))
+        except ValueError:          # '*': the whole axis
+            return []
     return out
 
 
@@ -359,7 +366,11 @@ def benchmark(cfg: dict, ref, jobs: int = 1, out=None, limit: int | None = None,
         except Exception as e:
             log(f"benchmark: no universe for {name}: {e}")
             continue
-        sc = set_f1(cands, human, uni)
+        try:
+            sc = set_f1(cands, human, uni)
+        except Exception as e:      # one odd sheet row must not end the run
+            log(f"benchmark: FAILED scoring {name}: {type(e).__name__}: {e}")
+            continue
         by_check = defaultdict(list)
         for x in sc["per_candidate"]:
             by_check[x["row"]["check"]].append(x["best"])
