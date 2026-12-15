@@ -55,6 +55,14 @@ LOG_SIGNATURES = {
     "memory": r"MemoryError|[Oo]ut of memory|std::bad_alloc",
     "missing_file": r"[Nn]o such file|not found",
 }
+# The current ReductionPipeline writes ECSV: scan plots one file per field and scan
+# (scan_plots_txt/field_<F>_<kind>.scan_<N>.ecsv), caltables one per antenna or SPW
+# (final_caltable_txt/<vis>.<stage>.<table>_<x>_<y>_ant<N>.ecsv). Products presents each group under
+# the older plotms text name (field_<F>_<kind>.txt, ..._ant<N>.txt) so every reader works on both.
+SCAN_KINDS = ("ampresid_uvwave", "amp_uvdist", "amp_chan", "amp_time", "amp_ant1", "amp_phase",
+              "phase_uvdist", "phase_chan", "phase_time", "phase_ant1")
+SCAN_ECSV = re.compile(rf"^scan_plots_txt/field_(.+)_({'|'.join(SCAN_KINDS)})\.scan_(\d+)\.ecsv$")
+CAL_ECSV = re.compile(r"^final_caltable_txt/.*\.([A-Za-z0-9]+_(freq|time)_[a-z]+)_(?:ant|spw)\d+\.ecsv$")
 # CASA's flagcmd raises this when no unapplied commands exist; harmless, listed to be ignored.
 BENIGN_SEVERE = [r"There are no unapplied flags in the input"]
 
@@ -83,13 +91,37 @@ class Products:
                 if m.isfile():
                     name = m.name.split("products/", 1)[-1] if "products/" in m.name else m.name
                     self.members[name] = m
+        # CanfarTrackManager iterations keep the applied flags in inputs/
+        if "manual_flagging.txt" not in self.members and "inputs/manual_flagging.txt" in self.members:
+            self.members["manual_flagging.txt"] = self.members["inputs/manual_flagging.txt"]
+        self.virtual: dict[str, tuple[str, list[str]]] = {}     # old .txt name -> (x column, ECSV members)
+        for n in sorted(self.members):
+            m = SCAN_ECSV.match(n)
+            if m:
+                v, x = f"scan_plots_txt/field_{m[1]}_{m[2]}.txt", m[2].split("_")[-1]
+            else:
+                m = CAL_ECSV.match(n)
+                if not m:
+                    continue
+                v, x = n[:-len(".ecsv")] + ".txt", m[2]
+            if v not in self.members:                            # a real text export wins
+                self.virtual.setdefault(v, (x, []))[1].append(n)
 
     def names(self, prefix="", suffix=""):
-        return sorted(n for n in self.members if n.startswith(prefix) and n.endswith(suffix))
+        return sorted(n for n in (*self.members, *self.virtual) if n.startswith(prefix) and n.endswith(suffix))
 
     def has(self, name):
-        return name in self.members or any(n.startswith(name) for n in self.members) if name.endswith("/") \
-            else name in self.members
+        if name.endswith("/"):
+            return any(n.startswith(name) for n in self.members)
+        return name in self.members or name in self.virtual
+
+    def table(self, name):
+        """A plot or caltable export as a TXT_COLS DataFrame, from a text export or its ECSV files."""
+        if name not in self.virtual:
+            return read_txt(self.text(name))
+        import pandas as pd
+        x, parts = self.virtual[name]
+        return pd.concat([read_ecsv(self.text(n), x) for n in parts], ignore_index=True)
 
     def read(self, name) -> bytes:
         m = self.members[name]
@@ -111,6 +143,21 @@ def read_txt(text: str):
     df = pd.read_csv(io.StringIO(text), sep=r"\s+", comment="#", header=None, names=TXT_COLS,
                      engine="c", dtype={"ant1name": str, "ant2name": str, "corr": str})
     return df
+
+
+def read_ecsv(text: str, x: str):
+    """One ECSV export of the current pipeline -> DataFrame with the TXT_COLS of read_txt: `y` is the
+    plotted quantity (the last column), `x` the named axis column; absent columns are NaN."""
+    import pandas as pd
+    body = "\n".join(line for line in text.splitlines() if not line.startswith("#"))
+    df = pd.read_csv(io.StringIO(body), sep=r"\s+", quotechar='"', engine="c",
+                     dtype={"ant1name": str, "ant2name": str, "corr": str})
+    out = pd.DataFrame(index=df.index)
+    out["x"] = df[x] if x in df else float("nan")
+    out["y"] = df[df.columns[-1]]
+    for c in TXT_COLS[2:]:
+        out[c] = df[c] if c in df else float("nan")
+    return out
 
 
 def _status(n_ok: int, n_total: int) -> str:
@@ -251,7 +298,7 @@ def delays(p: Products) -> dict:
     per_ant, ok = {}, 0
     for name, _ in files:
         try:
-            d = read_txt(p.text(name))
+            d = p.table(name)
         except Exception:      # a malformed export: counted, not fatal
             continue
         ok += 1
@@ -315,7 +362,7 @@ def bandpass(p: Products, table: dict | None) -> dict:
     res, ok = {}, 0
     for name, spw in sorted(files, key=lambda x: x[1]):
         try:
-            d = read_txt(p.text(name))
+            d = p.table(name)
         except Exception:
             continue
         ok += 1
@@ -337,7 +384,7 @@ def bandpass(p: Products, table: dict | None) -> dict:
         ph_name = name.replace("finalBPcal_freq_amp", "finalBPcal_freq_phase")
         if p.has(ph_name):
             try:
-                ph = read_txt(p.text(ph_name))
+                ph = p.table(ph_name)
                 ph["ant"] = ph.ant1name.map(_ant)
                 for (ant, corr), g in ph.groupby(["ant", "corr"]):
                     y = g.sort_values("chan").y.to_numpy()
@@ -373,7 +420,7 @@ def gains(p: Products) -> dict:
         stat, worst, ok = defaultdict(dict), {}, 0
         for name, _ in files:
             try:
-                d = read_txt(p.text(name))
+                d = p.table(name)
             except Exception:
                 continue
             ok += 1
@@ -423,7 +470,7 @@ def spectra(p: Products, table: dict | None) -> dict:
     for name in names:
         field = _field_of(name, "amp_chan")
         try:
-            d = read_txt(p.text(name))
+            d = p.table(name)
         except Exception:
             continue
         ok += 1
@@ -475,7 +522,7 @@ def time_outliers(p: Products, k: float = 8.0) -> dict:
     for name in names:
         field = _field_of(name, "amp_time")
         try:
-            d = read_txt(p.text(name))
+            d = p.table(name)
         except Exception:
             continue
         ok += 1
@@ -519,7 +566,7 @@ def antennas(p: Products) -> dict:
     out, ok = {}, 0
     for name in names:
         try:
-            d = read_txt(p.text(name))
+            d = p.table(name)
         except Exception:
             continue
         ok += 1
@@ -555,8 +602,8 @@ def uvresid(p: Products) -> dict:
     for name in names:
         field = _field_of(name, "ampresid_uvwave")
         try:
-            d = read_txt(p.text(name))
-            amp = read_txt(p.text(name.replace("_ampresid_uvwave", "_amp_uvdist"))) if p.has(
+            d = p.table(name)
+            amp = p.table(name.replace("_ampresid_uvwave", "_amp_uvdist")) if p.has(
                 name.replace("_ampresid_uvwave", "_amp_uvdist")) else None
         except Exception:
             continue

@@ -141,3 +141,47 @@ def test_warm_metrics_parallel_and_broken_tar(products, tmp_path):
     # a second run finds everything that succeeded cached
     ref.warm_metrics(cache, [good], jobs=2, log=logged.append)
     assert "1 cached, 0 to compute" in logged[-1] or "1 cached, 0 to compute" in " ".join(logged)
+
+
+def _ecsv(cols, rows, meta=""):
+    head = ["# %ECSV 1.0", "# ---", "# datatype:"] + [f"# - {{name: {c}, datatype: float64}}" for c in cols]
+    head += [f"# meta: !!omap", f"# - {{{meta}}}", "# schema: astropy-2.0"] if meta else ["# schema: astropy-2.0"]
+    return "\n".join(head + [" ".join(cols)] + [" ".join(str(v) for v in r) for r in rows]) + "\n"
+
+
+def _amp_chan_ecsv(scan, spike_chan=None, missing=()):
+    rows = []
+    for c in range(64):
+        if c in missing:
+            continue
+        y = 3.0 if c == spike_chan else 1.0 + 0.01 * np.sin(c)
+        for corr in ("RR", "LL"):
+            rows.append((0, scan, c, round(1.0002042876 + c * 0.001, 9), corr, round(y, 5)))
+    return _ecsv(["spw", "scan", "chan", "freq", "corr", "amp"], rows, "field: x")
+
+
+def test_ecsv_products_read_like_text_exports(products, tmp_path):
+    """The current pipeline's per-scan / per-antenna ECSV files give the same metrics as the older
+    text exports, and the applied flags are found in inputs/."""
+    txt = pm.compute(products)
+    e = tmp_path / "iter_1"
+    (e / "scan_plots_txt").mkdir(parents=True)
+    (e / "final_caltable_txt").mkdir()
+    (e / "inputs").mkdir()
+    np.save(e / "spw_definitions.npy", DEFS, allow_pickle=True)
+    for scan in (4, 6):
+        (e / "scan_plots_txt" / f"field_3C48_amp_chan.scan_{scan}.ecsv").write_text(_amp_chan_ecsv(scan, 30, range(40, 45)))
+        (e / "scan_plots_txt" / f"field_M31LARGE_1_amp_chan.scan_{scan}.ecsv").write_text(_amp_chan_ecsv(scan, 30, range(40, 45)))
+        (e / "scan_plots_txt" / f"field_M31LARGE_2_amp_chan.scan_{scan}.ecsv").write_text(_amp_chan_ecsv(scan, 30))
+    cols = ["corr", "chan", "ant1", "ant1name", "ant2", "ant2name", "spw", "scan", "time", "freq", "delay"]
+    for a in range(5):
+        (e / "final_caltable_txt" / f"{SDM}.ms.hifv_finalcals.s13_2.finaldelay_freq_delay_ant{a}.ecsv").write_text(
+            _ecsv(cols, [(0, 0, a, f"ea0{a + 1}", -1, "*", 0, 6, 5293456466.5, 1.61, 2.0 + (40 if a == 3 else a * 0.1))]))
+    (e / "inputs" / "manual_flagging.txt").write_text((products / "products" / "manual_flagging.txt").read_text())
+    ecsv = pm.compute(e)
+    assert ecsv["spectra"]["status"] == "COMPLETE"
+    strip = lambda c: [{k: v for k, v in x.items() if k != "example_fields"} for x in c]
+    assert strip(ecsv["spectra"]["candidates"]) == strip(txt["spectra"]["candidates"])
+    assert ecsv["delays"]["status"] == "COMPLETE" and ecsv["delays"]["max_abs_delay_ns"]["ea04"] == 42.0
+    assert ecsv["manual_flags"]["status"] == "COMPLETE" and ecsv["manual_flags"]["n_rows"] == 2
+    assert ecsv["inventory"]["manual_flagging.txt"]
