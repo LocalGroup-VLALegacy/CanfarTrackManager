@@ -359,3 +359,56 @@ def test_weblog_qa_scores_only_from_qa_table(tmp_path):
         t.addfile(ti, io.BytesIO(b))
     w = pm.compute(tmp_path, sections=["weblog"])["weblog"]
     assert [q["score"] for q in w["stages"][0]["qa"]] == [0.9, 1.0]
+
+
+def test_gap_clusters_and_regions():
+    """Spikes, edge deviations and the pipeline's partial flags join into one region, the unit a
+    reviewer flags; a cleanly flagged gap with nothing left at its edges is no region."""
+    cr = [[6, 107], [116, 119], [129, 130], [146, 504]]
+    gc = pm.gap_clusters(cr)
+    assert gc == [{"lo": 108, "hi": 145, "islands": [[116, 119], [129, 130]]}]
+    assert len(pm.gap_clusters([[0, 10], [40, 50]], island_max=5)) == 1
+    fields = {"3C286": {"role": "calibrator", "spikes": [{"spw": 3, "chan": [117, 118], "z": 9.0, "kind": "spike"}],
+                        "gap_clusters": {3: gc, 5: [{"lo": 20, "hi": 30, "islands": []}]},
+                        "edges": [{"spw": 3, "chan": 146, "z": -8.0, "corr": "RR"}], "coverage": {}},
+              "NGC1": {"role": "target", "spikes": [{"spw": 3, "chan": [300, 300], "z": 7.0, "kind": "possible_line",
+                                                     "lines": ["OH1720"]}], "coverage": {}}}
+    regions = pm.rfi_regions(fields, [], None, {3: {"NGC1"}})
+    assert [(r["spw"], r["chan"], r["kind"]) for r in regions] == [(3, [108, 146], "rfi"), (3, [300, 300], "possible_line")]
+    r = regions[0]
+    assert r["has_gap"] and r["n_spikes"] == 1 and r["n_edges"] == 1 and r["roles"] == ["calibrator"]
+
+
+def test_baselines_low_in_one_correlation(tmp_path):
+    """A baseline at half amplitude in RR on two calibrators is a bad baseline (a row); high
+    amplitude on one calibrator is reported only."""
+    from trackmanager.qa_review import residual_check as rc
+    ants = [f"ea{i:02d}" for i in range(1, 11)]
+    d = tmp_path / "products" / "scan_plots_txt"
+    d.mkdir(parents=True)
+    for field in ("3C286", "J1254+1141"):
+        for scan in (2, 5):
+            rows = []
+            for i, a in enumerate(ants):
+                for j, b in enumerate(ants[i + 1:], i + 1):
+                    for corr in ("RR", "LL"):
+                        amp = 10 + 0.05 * ((i * 7 + j * 3) % 5)
+                        if (a, b) == ("ea03", "ea07") and corr == "RR":
+                            amp *= 0.5
+                        if field == "3C286" and (a, b) == ("ea01", "ea02"):
+                            amp *= 2
+                        rows.append((0, scan, i, j, a, b, 100.0, corr, round(amp, 4)))
+            (d / f"field_{field}_amp_ant1.scan_{scan}.ecsv").write_text(
+                _ecsv(["spw", "scan", "ant1", "ant2", "ant1name", "ant2name", "uvdist", "corr", "amp"], rows))
+    m = pm.compute(tmp_path, sections=["baselines"])
+    assert m["baselines"]["status"] == "COMPLETE"
+    got = {(f["check"], f["baseline"], tuple(f["corrs"])) for f in rc.calibration(m)["findings"]}
+    assert ("baseline_outlier", "ea03&ea07", ("RR",)) in got
+    assert ("baseline_high_amp", "ea01&ea02", ("LL", "RR")) in got
+    assert not any(c == "baseline_outlier" and b != "ea03&ea07" for c, b, _ in got)
+
+
+def test_time_to_scan():
+    scans = [(2, 100.0, 200.0), (3, 400.0, 500.0)]
+    assert pm.time_to_scan(150, scans) == 2 and pm.time_to_scan(450, scans) == 3
+    assert pm.time_to_scan(300, scans) is None and pm.time_to_scan(230, scans) == 2

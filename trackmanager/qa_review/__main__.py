@@ -12,6 +12,8 @@
         what the current reference says about a frequency range (MHz)
   pilot --config qa_review.yaml --tracks DIR --products DIR [--out DIR]
         check every iteration of a run root; score candidate rows against the reviewers' rows
+  benchmark --config qa_review.yaml [--jobs N] [--limit N] [--out DIR]
+        the checks on the first iteration of every rerun EB, against the corpus rows of that track
   taxonomy --flags DIR [--top N]
         commonest flag descriptions that no category rule matches
 """
@@ -56,6 +58,11 @@ def main(argv=None) -> int:
     pl.add_argument("--tracks", required=True, help="run root's tracks/ (iter_<n>/inputs/manual_flagging.txt)")
     pl.add_argument("--products", required=True, help="run root's calibrated/products/")
     pl.add_argument("--out", help="default: <reference_root>/pilot/<date>/")
+    bm = sub.add_parser("benchmark")
+    bm.add_argument("--config", required=True)
+    bm.add_argument("--jobs", type=int, default=1)
+    bm.add_argument("--limit", type=int)
+    bm.add_argument("--out", help="default: <reference_root>/pilot/<date>/")
     tx = sub.add_parser("taxonomy")
     tx.add_argument("--flags", required=True)
     tx.add_argument("--top", type=int, default=40)
@@ -101,6 +108,16 @@ def main(argv=None) -> int:
         out = Path(a.out) if a.out else Path(root) / "pilot" / dt.date.today().isoformat()
         pilot.run(a.products, a.tracks, ref, ref.thresholds, out)
         print(f"wrote {out / 'pilot.md'}")
+        return 0
+    if a.cmd == "benchmark":
+        import datetime as dt
+
+        from . import pilot
+        cfg = reference.load_config(a.config)
+        ref = reference.Reference.at(cfg["reference_root"])
+        out = Path(a.out) if a.out else Path(cfg["reference_root"]) / "pilot" / dt.date.today().isoformat()
+        pilot.benchmark(cfg, ref, a.jobs, out, a.limit)
+        print(f"wrote {out / 'benchmark.md'}")
         return 0
     if a.cmd == "taxonomy":
         import pandas as pd

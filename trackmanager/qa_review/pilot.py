@@ -11,7 +11,8 @@ For each EB with products:
     `inputs/manual_flagging.txt`), score iteration n's candidates against those rows.
 
 Scoring is a graded overlap (`set_f1`). Each row selects a set on four axes: fields, scans,
-(spw, channel) and baselines; an empty selection means the whole axis. Two rows match with the
+(spw, channel) and baselines; an empty selection means the whole axis. Channels count only where
+some field still has data. Correlation is not an axis (a one-correlation row scores as both). Two rows match with the
 product of their per-axis Jaccard indices, so a row that flags too widely scores low as well as one
 that misses. Precision is the mean best match of each candidate, recall that of each human row.
 """
@@ -20,6 +21,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import re
+from collections import defaultdict
 from itertools import combinations
 from pathlib import Path
 
@@ -72,8 +74,9 @@ def candidate_rows(chk: dict) -> list[dict]:
     """Baseline proposer: one row per actionable finding, by the guidelines' rules (§3.2, §3.3).
     Possible lines, report-only findings and pipeline findings give no row."""
     rows = []
-    add = lambda check, desc, **sel: rows.append({"field": "", "scan": "", "spw": "", "antenna": "",
+    add = lambda check, desc, **sel: rows.append({"field": "", "scan": "", "spw": "", "antenna": "", "corr": "",
                                                   **sel, "desc": desc, "check": check, "source": "candidate"})
+    spws = lambda v: ",".join(str(x) for x in sorted(v))
     for f in chk.get("residual_rfi", {}).get("findings", []):
         if f["check"] != "residual_rfi":
             continue
@@ -81,19 +84,24 @@ def candidate_rows(chk: dict) -> list[dict]:
         fields = "" if f.get("persistent") else ",".join(f.get("example_fields", []))
         add("residual_rfi", f"RFI {', '.join(f.get('known_sources') or [])}".strip(),
             spw=f"{f['spw']}:{max(c0 - 1, 0)}~{c1 + 1}", field=fields)
+    gains: dict[str, dict] = {}
     for f in chk.get("calibration", {}).get("findings", []):
         ant, spw, k = f.get("antenna", ""), f.get("spw"), f["check"]
         if k in ("bp_amp_outlier", "bp_phase_outlier", "bp_channel_spike"):
             add(k, "bad antenna: bandpass", antenna=ant, spw=str(spw))
         elif k in ("delay_outlier", "calibrator_antenna_amp"):
             add(k, "bad antenna", antenna=ant)
-        elif k.startswith("gain_") and "scatter" in k:
-            add(k, "gain scatter", antenna=ant)
-        elif k.startswith("gain_") and "step" in k:
-            add(k, "gain step", antenna=ant, spw=str((f.get("worst") or {}).get("spw", "")))
-        elif k == "calibrator_residual_scatter":
-            for b in f.get("worst_baselines", [])[:3]:
-                add(k, "bad baseline", antenna=str(b).replace("-", "&"))
+        elif k.startswith("gain_") and (ant not in gains or f["z"] > gains[ant]["z"]):
+            gains[ant] = f           # one row per antenna, from its strongest gain finding
+        elif k == "baseline_outlier":
+            corrs = f.get("corrs", [])
+            add(k, "bad baseline: low amplitude", antenna=f["baseline"], spw=spws(f["spws"]),
+                corr=corrs[0] if len(corrs) == 1 else "")
+    for ant, f in sorted(gains.items()):
+        b = f.get("bad_solutions") or {}
+        sc = b.get("scans") or []
+        add(f["check"], "gain " + ("step" if "step" in f["check"] else "scatter"), antenna=ant,
+            scan=f"{sc[0]}~{sc[-1]}" if len(sc) > 1 else (str(sc[0]) if sc else ""), spw=spws(b.get("spws") or []))
     for f in chk.get("weights", {}).get("findings", []):
         if f["check"] == "weight_outlier_hub":
             r = f.get("suggested_row", {})
@@ -108,11 +116,19 @@ def universe(src, metrics: dict) -> dict:
     baselines."""
     p = product_metrics.Products(src)
     try:
-        scans = sorted({int(m[3]) for n in p.names("scan_plots_txt/", ".ecsv") if (m := product_metrics.SCAN_ECSV.match(n))})
+        scans = sorted({int(m[3]) for n in p.names("scan_plots_txt/") if (m := product_metrics.SCAN_ECSV.match(n)
+                                                                            or product_metrics.SCAN_TXT.match(n))})
     finally:
         p.close()
     fields = sorted((metrics.get("spectra") or {}).get("fields", {}))
-    chans = {(s["spw"], c) for s in (metrics.get("spw") or {}).get("spws", []) for c in range(s["nchan"])}
+    # channels still present in some field: flagging an already-flagged channel changes nothing, so
+    # rows are compared on the channels they would actually remove
+    present = set()
+    for v in ((metrics.get("spectra") or {}).get("fields") or {}).values():
+        for spw, c in (v.get("coverage") or {}).items():
+            for a, b in c.get("chan_ranges", []):
+                present |= {(int(spw), ch) for ch in range(a, b + 1)}
+    chans = present or {(s["spw"], c) for s in (metrics.get("spw") or {}).get("spws", []) for c in range(s["nchan"])}
     ants = sorted((metrics.get("delays") or {}).get("max_abs_delay_ns", {}))
     return {"field": set(fields), "scan": set(scans), "chan": chans,
             "baseline": {frozenset(b) for b in combinations(ants, 2)}}
@@ -121,7 +137,9 @@ def universe(src, metrics: dict) -> dict:
 def selection(row: dict, uni: dict) -> dict:
     """A row's set on each axis (empty spec = the whole axis)."""
     out = {}
-    out["field"] = {x.strip() for x in row["field"].split(",") if x.strip()} or uni["field"]
+    f = (row["field"] or "").strip()
+    out["field"] = uni["field"] if f in ("", "*") else (set(residual_check._fields_matching(f, sorted(uni["field"])))
+                                                         or {x.strip() for x in f.split(",") if x.strip()})
     out["scan"] = set(_ints(row["scan"])) or uni["scan"]
     ch = set()
     for spw, a, b in _spw_sel(row["spw"]):
@@ -236,3 +254,183 @@ def report(summary: dict) -> str:
         for k, v in sorted(by_check.items()):
             lines.append(f"- {k}: {len(v)}, {sum(v) / len(v):.3f}, {sum(1 for s in v if s > 0)}")
     return "\n".join(lines) + "\n"
+
+
+# ---- the corpus benchmark -------------------------------------------------------------------------
+LINE_LABEL = re.compile(r"^(HI|OH|H\d|RRL)", re.I)
+
+
+def corpus_rows(rows_df, sdm: str, dtype: str) -> list[dict]:
+    """A track's applied, non-template corpus rows (flags_normalized.parquet) as pilot rows."""
+    r = rows_df[(rows_df.track_id == sdm) & rows_df.applied & ~rows_df.is_template]
+    if dtype:
+        r = r[r.dtype == dtype]
+    return [{"field": x.field or "", "scan": str(x.scan or ""), "spw": str(x.spw or "").replace(" ", ""),
+             "antenna": str(x.antenna or "").replace("&&", "&"), "corr": x.corr or "", "desc": x.category,
+             "category": x.category, "source": "human"} for x in r.itertuples()]
+
+
+def _overlaps(region: dict, row: dict) -> str:
+    """'chan' if an rfi row's channel range meets the region, 'spw' if it flags the region's whole
+    SPW, '' otherwise."""
+    for spw, a, b in _spw_sel(row["spw"]):
+        if spw != region["spw"]:
+            continue
+        if a is None:
+            return "spw"
+        if a <= region["chan"][1] and b >= region["chan"][0]:
+            return "chan"
+    return ""
+
+
+def region_labels(chk: dict, human: list[dict]) -> list[dict]:
+    """Each RFI region of a check, labelled by whether a reviewer flagged its channels, with the
+    features that may explain the choice."""
+    rfi = [h for h in human if h["category"] == "rfi"]
+    out = []
+    for f in chk.get("residual_rfi", {}).get("findings", []):
+        if f["check"] not in ("residual_rfi", "possible_line"):
+            continue
+        hit = {_overlaps(f, h) for h in rfi} - {""}
+        out.append({"check": f["check"], "spw": f["spw"], "chan": f["chan"], "label": f.get("label", ""),
+                    "line_spw": bool(LINE_LABEL.match(f.get("label", "") or "")), "width": f.get("width"),
+                    "max_z": f.get("max_z"), "n_spikes": f.get("n_spikes"), "n_edges": f.get("n_edges"),
+                    "has_gap": f.get("has_gap"), "n_fields": f.get("n_fields") or len(f.get("fields", [])),
+                    "frac_target_fields": f.get("frac_target_fields"), "on_calibrator": "calibrator" in (f.get("roles") or []),
+                    "persistent": f.get("persistent"), "reference_max_occ": f.get("reference_max_occ"),
+                    "known_source": bool(f.get("known_sources")),
+                    "flagged": "chan" in hit, "flagged_whole_spw": hit == {"spw"}})
+    return out
+
+
+def baseline_recall(chk: dict, human: list[dict]) -> list[dict]:
+    """Each reviewer baseline row, and what the checks said about that baseline."""
+    found = defaultdict(set)
+    for f in chk.get("calibration", {}).get("findings", []):
+        if f["check"].startswith("baseline_"):
+            found[f["baseline"]].add(f["check"])
+    out = []
+    for h in human:
+        for part in [x.strip() for x in h["antenna"].split(",") if "&" in x]:
+            a, b = sorted(x.strip() for x in part.split("&") if x.strip())[:2]
+            out.append({"baseline": f"{a}&{b}", "category": h["category"], "spw": h["spw"],
+                        "found": sorted(found.get(f"{a}&{b}", ()))})
+    return out
+
+
+def benchmark(cfg: dict, ref, jobs: int = 1, out=None, limit: int | None = None, log=print) -> dict:
+    """Score the checks on the first iteration of every rerun EB (products from before any review)
+    against the corpus rows applied to that track."""
+    import pandas as pd
+
+    from . import reference
+    root = Path(cfg["reference_root"])
+    cache = reference.FileCache(root / "cache")
+    groups = reference.iteration_groups(reference.product_sources(cfg["inputs"]["products"], cfg.get("products_settle_minutes", 30)))
+    first = sorted(v[-1] for v in groups.values() if len(v) > 1)[:limit]
+    log(f"benchmark: {len(first)} first iterations of rerun EBs")
+    failed = reference.warm_metrics(cache, first, jobs, log) if jobs > 1 else {}
+    rows_df = pd.read_parquet(ref.path / "flags_normalized.parquet")
+    th = ref.thresholds
+    tracks, regions, baselines_ = [], [], []
+    for src in first:
+        if str(src) in failed:
+            continue
+        name = product_metrics.source_name(src)
+        try:
+            m = cache.get(src, product_metrics.compute, kind="metrics", fmt="json")
+        except Exception as e:
+            log(f"benchmark: FAILED {name}: {e}")
+            continue
+        human = corpus_rows(rows_df, m.get("sdm", ""), m.get("dtype", ""))
+        if not human:
+            continue
+        chk = json.loads(product_metrics.dumps(residual_check.run(m, ref, th)))
+        cands = candidate_rows(chk)
+        try:
+            uni = universe(src, m)
+        except Exception as e:
+            log(f"benchmark: no universe for {name}: {e}")
+            continue
+        sc = set_f1(cands, human, uni)
+        by_check = defaultdict(list)
+        for x in sc["per_candidate"]:
+            by_check[x["row"]["check"]].append(x["best"])
+        by_cat = defaultdict(list)
+        for x in sc["per_human"]:
+            by_cat[x["row"]["category"]].append(x["best"])
+        tracks.append({"source": name, "sdm": m.get("sdm"), "dtype": m.get("dtype"), "n_candidates": len(cands),
+                       "n_human": len(human), "precision": sc["precision"], "recall": sc["recall"], "f1": sc["f1"],
+                       "candidate_best_by_check": {k: [round(sum(v) / len(v), 3), len(v)] for k, v in by_check.items()},
+                       "human_best_by_category": {k: [round(sum(v) / len(v), 3), len(v)] for k, v in by_cat.items()}})
+        regions += [{"source": name, **r} for r in region_labels(chk, human)]
+        baselines_ += [{"source": name, **b} for b in baseline_recall(chk, human)]
+    summary = {"built": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "reference_version": ref.version,
+               "n_first_iterations": len(first), "tracks": tracks, "regions": regions, "baselines": baselines_}
+    if out:
+        out = Path(out)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "benchmark.json").write_text(product_metrics.dumps(summary))
+        (out / "benchmark.md").write_text(benchmark_report(summary))
+    return summary
+
+
+def benchmark_report(summary: dict) -> str:
+    import pandas as pd
+    t, r, b = (pd.DataFrame(summary[k]) for k in ("tracks", "regions", "baselines"))
+    L = ["# QA review benchmark: first iterations against reviewers' rows", "",
+         f"Built {summary['built']}; reference `{summary['reference_version']}`; "
+         f"{summary['n_first_iterations']} first iterations of rerun EBs, {len(t)} with reviewer rows.", ""]
+    if len(t):
+        L += ["## Overall", "", f"- Median precision {t.precision.median():.3f}, recall {t.recall.median():.3f}, "
+              f"F1 {t.f1.median():.3f} (per track); candidates per track: median {t.n_candidates.median():.0f}, "
+              f"reviewer rows: median {t.n_human.median():.0f}.", ""]
+        agg = defaultdict(list)
+        for d in t.candidate_best_by_check:
+            for k, (v, n) in d.items():
+                agg[k].append((v, n))
+        L += ["Mean best match of the candidates, by check (precision side):", "", "| Check | Tracks | Rows | Mean |", "|---|---|---|---|"]
+        for k, vs in sorted(agg.items()):
+            n = sum(x[1] for x in vs)
+            L.append(f"| {k} | {len(vs)} | {n} | {sum(v * m for v, m in vs) / n:.3f} |")
+        agg = defaultdict(list)
+        for d in t.human_best_by_category:
+            for k, (v, n) in d.items():
+                agg[k].append((v, n))
+        L += ["", "Mean best match of the reviewer rows, by category (recall side):", "", "| Category | Rows | Mean |", "|---|---|---|"]
+        for k, vs in sorted(agg.items(), key=lambda kv: -sum(x[1] for x in kv[1])):
+            n = sum(x[1] for x in vs)
+            L.append(f"| {k} | {n} | {sum(v * m for v, m in vs) / n:.3f} |")
+    if len(r):
+        rr = r[r.check == "residual_rfi"].copy()
+        L += ["", "## RFI regions: which ones reviewers flagged", "",
+              f"{len(rr)} regions; {int(rr.flagged.sum())} flagged by channel range, "
+              f"{int(rr.flagged_whole_spw.sum())} only through a whole-SPW row.", "",
+              "| Feature | Flagged | Not flagged |", "|---|---|---|"]
+        f, nf = rr[rr.flagged], rr[~rr.flagged & ~rr.flagged_whole_spw]
+        for col, how in (("max_z", "median"), ("width", "median"), ("n_spikes", "median"), ("n_edges", "median"),
+                         ("n_fields", "median"), ("frac_target_fields", "median"), ("reference_max_occ", "median"),
+                         ("line_spw", "mean"), ("has_gap", "mean"), ("on_calibrator", "mean"), ("persistent", "mean"),
+                         ("known_source", "mean")):
+            g = lambda d: getattr(pd.to_numeric(d[col], errors="coerce").astype(float), how)()
+            L.append(f"| {col} ({'median' if how == 'median' else 'fraction'}) | {g(f):.3g} | {g(nf):.3g} |")
+        L += ["", "Fraction flagged, by max z:", ""]
+        bins = pd.cut(pd.to_numeric(rr.max_z, errors="coerce"), [0, 8, 15, 30, 100, 1e9])
+        for k, g in rr.groupby(bins, observed=True):
+            L.append(f"- z {k}: {g.flagged.mean():.2f} of {len(g)}")
+        for col in ("line_spw", "has_gap", "on_calibrator"):
+            L += ["", f"Fraction flagged, by {col}:", ""]
+            for k, g in rr.groupby(col):
+                L.append(f"- {k}: {g.flagged.mean():.2f} of {len(g)}")
+    if len(b):
+        bb = b[b.category == "bad_baseline"]
+        L += ["", "## Reviewer baseline rows and the baseline check", "",
+              f"{len(bb)} `bad_baseline` rows (of {len(b)} rows naming a baseline):", ""]
+        for k in ("baseline_outlier", "baseline_outlier_one_field", "baseline_high_amp"):
+            L.append(f"- found as {k}: {sum(k in x for x in bb.found)}")
+        L.append(f"- not found: {sum(not x for x in bb.found)}")
+        rfi_b = b[b.category == "rfi"]
+        if len(rfi_b):
+            L.append(f"- `rfi` rows on a baseline: {len(rfi_b)}; found as baseline_high_amp: "
+                     f"{sum('baseline_high_amp' in x for x in rfi_b.found)}")
+    return "\n".join(L) + "\n"

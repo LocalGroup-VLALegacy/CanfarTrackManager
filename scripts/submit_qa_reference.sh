@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Launch a qa_review reference build as a headless CANFAR session.
 #   bash submit_qa_reference.sh <qa_review.yaml> [build-reference options]
+#   bash submit_qa_reference.sh <qa_review.yaml> --benchmark [benchmark options]
 # Resources: TM_QA_CPU (default 8), TM_QA_RAM GB (default 16), TM_QA_IMAGE (default skaha/base-notebook).
 # Pass --jobs to match TM_QA_CPU. Session IDs are appended to <reference_root>/submitted_sessions.txt.
 set -euo pipefail

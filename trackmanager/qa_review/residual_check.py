@@ -17,6 +17,7 @@ each with the metric path it rests on (`evidence`), so a report can cite it.
 from __future__ import annotations
 
 import fnmatch
+from collections import defaultdict
 
 DEFAULT_THRESHOLDS = {
     "bp_amp_dev_z": 5.0, "bp_phase_rms_z": 5.0, "gain_max_step_z": 5.0, "gain_scatter_z": 5.0,
@@ -30,6 +31,10 @@ DEFAULT_THRESHOLDS = {
     "antenna_amp_min_dev": 0.1,
     # an SPW whose best field keeps less than this fraction of its channels is reported
     "spw_min_chan_frac": 0.5,
+    # calibrator baselines (amp_ant1 / ampresid_uvwave): |z| against the SPW's other baselines, at
+    # least this far from them (fraction), on at least this many calibrators (and half of those
+    # observing the SPW); one calibrator alone is reported only (often RFI on a short baseline)
+    "baseline_z": 8.0, "baseline_min_dev": 0.2, "baseline_min_fields": 2,
 }
 
 
@@ -71,28 +76,64 @@ def flags_applied(metrics: dict) -> dict:
     return {"status": "COMPLETE", "n_rows_checked": checked, "n_rows_not_checkable": skipped, "findings": findings}
 
 
+def _baseline_findings(b: dict, th) -> list[dict]:
+    """One finding per baseline and kind, with the SPWs and correlations behind it:
+      - baseline_outlier: low amplitude on enough calibrators (a bad baseline: propose the row);
+      - baseline_outlier_one_field: low on one calibrator only (report);
+      - baseline_high_amp: high amplitude, usually RFI on a short baseline (report)."""
+    hits = defaultdict(list)
+    for o in b.get("outliers", []):
+        z = max(abs(o["amp_z"] or 0), abs(o["resid_z"] or 0))
+        if z >= th["baseline_z"] and abs((o["amp_ratio"] or 1) - 1) >= th["baseline_min_dev"]:
+            hits[(o["baseline"], o["spw"], o["corr"])].append(o)
+    per_bl = defaultdict(lambda: {"multi": [], "single": [], "high": []})
+    for (bl, spw, corr), os_ in hits.items():
+        n_obs = max(sum(spw in v for v in (b.get("field_spws") or {}).values()), len(os_))
+        enough = len(os_) >= th["baseline_min_fields"] and len(os_) >= n_obs / 2
+        low = sorted(o["amp_ratio"] or 1 for o in os_)[len(os_) // 2] < 1
+        per_bl[bl]["high" if not low else "multi" if enough else "single"].append(
+            {"spw": spw, "corr": corr, "fields": sorted(o["field"] for o in os_), "n_fields_observed": n_obs,
+             "amp_z": max((o["amp_z"] for o in os_), key=lambda v: abs(v or 0)),
+             "amp_ratio": sorted(o["amp_ratio"] or 1 for o in os_)[len(os_) // 2],
+             "phase_z": max((o["phase_z"] for o in os_), key=lambda v: abs(v or 0)),
+             "frac_scans": max(o["frac_scans"] for o in os_)})
+    out = []
+    for bl, v in sorted(per_bl.items()):
+        for kind, check in (("multi", "baseline_outlier"), ("single", "baseline_outlier_one_field"),
+                            ("high", "baseline_high_amp")):
+            if v[kind]:
+                corrs = sorted({x["corr"] for x in v[kind]})
+                out.append({"check": check, "baseline": bl, "spws": sorted({x["spw"] for x in v[kind]}),
+                            "corrs": corrs, "detail": v[kind], "evidence": ["baselines.outliers"]})
+    return out
+
+
 def residual_rfi(metrics: dict, reference=None, th=DEFAULT_THRESHOLDS) -> dict:
     sp = metrics.get("spectra", {})
     if sp.get("status") == "UNAVAILABLE":
         return {"status": "UNAVAILABLE", "findings": []}
     out = []
-    for c in sp.get("candidates", []):
+    # regions (spikes, edge deviations and partial pipeline flags joined: what a reviewer flags);
+    # metrics older than METRICS_VERSION 3 have only the spike candidates
+    for c in sp["regions"] if "regions" in sp else sp.get("candidates", []):
         if c["kind"] == "possible_line":      # the target's own line: shown, never proposed as a flag
             out.append({"check": "possible_line", "spw": c["spw"], "label": c["label"], "chan": c["chan"],
                         "mhz": [round(c["mhz"][0], 3), round(c["mhz"][1], 3)], "lines": c.get("lines", []),
                         "fields": c["example_fields"], "max_z": c["max_z"], "evidence": ["spectra.candidates"]})
             continue
-        if c["kind"] != "spike":
+        if c["kind"] not in ("spike", "rfi"):
             continue
         lo, hi = c["mhz"]
-        ref = reference.lookup(lo - 0.5, hi + 0.5) if reference is not None else {}
+        ref = reference.lookup(lo - 0.5, hi + 0.5) if reference is not None and lo is not None else {}
         target_frac = c.get("frac_target_fields") or 0
         n_hit = c.get("n_target_fields_hit", round(target_frac * (sp.get("n_target_fields") or 0)))
         n_obs = c.get("n_target_fields_observed") or sp.get("n_target_fields") or 0
         persistent = "calibrator" in c["roles"] or (
             n_hit >= th["spike_min_fields"] and n_obs and n_hit / n_obs >= th["spike_min_fields_frac"])
         out.append({"check": "residual_rfi", "spw": c["spw"], "label": c["label"], "chan": c["chan"],
-                    "mhz": [round(lo, 3), round(hi, 3)], "n_fields": c["n_fields"], "frac_target_fields": target_frac,
+                    "mhz": [round(lo, 3), round(hi, 3)] if lo is not None else [None, None],
+                    **{k: c[k] for k in ("width", "n_spikes", "n_edges", "has_gap") if k in c},
+                    "n_fields": c["n_fields"], "frac_target_fields": target_frac,
                     "n_target_fields_hit": n_hit, "n_target_fields_observed": n_obs,
                     "roles": c["roles"], "max_z": c["max_z"], "persistent": persistent,
                     "reference_max_occ": ref.get("max_occ_chan"), "known_sources": ref.get("known_sources", []),
@@ -124,6 +165,8 @@ def calibration(metrics: dict, th=DEFAULT_THRESHOLDS) -> dict:
                 if z is not None and z >= thr:
                     out.append({"check": f"gain_{key.replace('_z', '')}_outlier", "table": table, "antenna": ant, "z": z,
                                 "value": v.get(key.replace("_z", ""), {}).get(ant), "worst": v.get("worst", {}).get(ant),
+                                # the scans and SPWs of its off solutions, for a scan-limited row
+                                "bad_solutions": (v.get("bad_solutions") or {}).get(ant),
                                 "evidence": [f"gains.tables.{table}.{key}"]})
     for field, v in (metrics.get("antennas", {}).get("fields") or {}).items():
         for ant, z in (v.get("z") or {}).items():
@@ -132,6 +175,7 @@ def calibration(metrics: dict, th=DEFAULT_THRESHOLDS) -> dict:
                     and abs(ratio - 1) >= th["antenna_amp_min_dev"]:
                 out.append({"check": "calibrator_antenna_amp", "field": field, "antenna": ant, "z": z,
                             "ratio": v["amp_rel_to_array"].get(ant), "evidence": [f"antennas.fields.{field}"]})
+    out += _baseline_findings(metrics.get("baselines") or {}, th)
     for field, v in (metrics.get("uvresid", {}).get("fields") or {}).items():
         if v.get("resid_scatter_frac") and v["resid_scatter_frac"] >= th["uvresid_scatter_frac"]:
             out.append({"check": "calibrator_residual_scatter", "field": field, "value": v["resid_scatter_frac"],

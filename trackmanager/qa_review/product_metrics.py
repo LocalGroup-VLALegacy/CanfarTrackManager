@@ -41,7 +41,7 @@ from . import flag_corpus as fc
 from .spw_freq import intervals, load_spw_definitions, table_from_spw_definitions
 
 # Bump when a section's output changes: cached metrics of an older version are recomputed.
-METRICS_VERSION = 2
+METRICS_VERSION = 3
 # A CanfarTrackManager iteration folder: calibrated/products/<EB>/iter_<n>/
 ITER_DIR = re.compile(r"^iter_(\d+)$")
 
@@ -75,6 +75,7 @@ LOG_SIGNATURES = {
 SCAN_KINDS = ("ampresid_uvwave", "amp_uvdist", "amp_chan", "amp_time", "amp_ant1", "amp_phase",
               "phase_uvdist", "phase_chan", "phase_time", "phase_ant1")
 SCAN_ECSV = re.compile(rf"^scan_plots_txt/field_(.+)_({'|'.join(SCAN_KINDS)})\.scan_(\d+)\.ecsv$")
+SCAN_TXT = re.compile(rf"^scan_plots_txt/field_(.+)_({'|'.join(SCAN_KINDS)})\.scan_(\d+)\.txt$")   # 2023-24 exports
 CAL_ECSV = re.compile(r"^final_caltable_txt/.*\.([A-Za-z0-9]+_(freq|time)_[a-z]+)_(?:ant|spw)\d+\.ecsv$")
 # Lines a target can show in L band (rest GHz; ReductionPipeline lband_pipeline/spw_setup.py
 # linerest_dict_GHz). Radio recombination lines are left out: faint in these galaxies, and masking
@@ -115,9 +116,10 @@ class Products:
             self.members["manual_flagging.txt"] = self.members["inputs/manual_flagging.txt"]
         self.virtual: dict[str, tuple[str, list[str]]] = {}     # old .txt name -> (x column, ECSV members)
         for n in sorted(self.members):
-            m = SCAN_ECSV.match(n)
+            m = SCAN_ECSV.match(n) or SCAN_TXT.match(n)
             if m:
-                v, x = f"scan_plots_txt/field_{m[1]}_{m[2]}.txt", m[2].split("_")[-1]
+                # per-scan text exports read as they are (x None); ECSV through read_ecsv
+                v, x = f"scan_plots_txt/field_{m[1]}_{m[2]}.txt", None if n.endswith(".txt") else m[2].split("_")[-1]
             else:
                 m = CAL_ECSV.match(n)
                 if not m:
@@ -140,7 +142,8 @@ class Products:
             return read_txt(self.text(name))
         import pandas as pd
         x, parts = self.virtual[name]
-        return pd.concat([read_ecsv(self.text(n), x) for n in parts], ignore_index=True)
+        frames = [read_txt(self.text(n)) if x is None else read_ecsv(self.text(n), x) for n in parts]
+        return pd.concat([f for f in frames if len(f)] or frames[:1], ignore_index=True)
 
     def read(self, name) -> bytes:
         m = self.members[name]
@@ -376,6 +379,34 @@ def _running_median(y, w):
     return pd.Series(y).rolling(w, center=True, min_periods=max(3, w // 3)).median().to_numpy()
 
 
+def _chan_z(chan, y, w=15):
+    """(sorted channels, robust z of y against its running median)."""
+    import numpy as np
+    order = np.argsort(chan)
+    chan, y = np.asarray(chan)[order], np.asarray(y, float)[order]
+    if len(y) < 8:
+        return chan, np.zeros(len(y))
+    med = _running_median(y, min(w, max(5, len(y) // 4)))
+    resid = y - med
+    # a floor of 0.1% of the level: a few channels with near-identical values give a MAD of ~0
+    sig = max(1.4826 * float(np.nanmedian(np.abs(resid - np.nanmedian(resid)))), 1e-3 * abs(float(np.nanmedian(y))), 1e-12)
+    return chan, resid / sig
+
+
+def gap_clusters(chan_ranges, island_max: int = 16) -> list[dict]:
+    """Interior flagged gaps of one field's SPW (between its first and last channel), joined when the
+    unflagged island between them is at most `island_max` channels: [{"lo", "hi", "islands"}]."""
+    out = []
+    for (a0, a1), (b0, b1) in zip(chan_ranges, chan_ranges[1:]):
+        gap = [a1 + 1, b0 - 1]
+        if out and (gap[0] - out[-1]["hi"] - 1) <= island_max:
+            out[-1]["islands"].append([out[-1]["hi"] + 1, gap[0] - 1])
+            out[-1]["hi"] = gap[1]
+        else:
+            out.append({"lo": gap[0], "hi": gap[1], "islands": []})
+    return out
+
+
 def _spikes(chan, freq_ghz, y, w=15, k=6.0, min_frac=0.05):
     """Channels where y rises k robust sigmas above its running median (and by min_frac of it),
     merged into ranges: [(c0, c1, f_lo_MHz, f_hi_MHz, peak_z)]."""
@@ -468,6 +499,31 @@ def _wrap(d):
     return (np.asarray(d) + 180) % 360 - 180
 
 
+def scan_times(p: Products) -> list[tuple[int, float, float]]:
+    """[(scan, first time, last time)] (MJD seconds) from the amp_time exports of every field."""
+    if getattr(p, "_scan_times", None) is None:
+        spans = {}
+        for name in p.names("scan_plots_txt/", "_amp_time.txt"):
+            try:
+                d = p.table(name)
+            except Exception:
+                continue
+            for scan, g in d.groupby("scan"):
+                lo, hi = float(g.x.min()), float(g.x.max())
+                a, b = spans.get(int(scan), (lo, hi))
+                spans[int(scan)] = (min(a, lo), max(b, hi))
+        p._scan_times = sorted((k, a, b) for k, (a, b) in spans.items())
+    return p._scan_times
+
+
+def time_to_scan(t: float, scans: list[tuple[int, float, float]], slack: float = 60.0):
+    """The scan holding time t (within `slack` s), else None."""
+    for scan, a, b in scans:
+        if a - slack <= t <= b + slack:
+            return scan
+    return None
+
+
 def gains(p: Products) -> dict:
     """Per antenna and gain table: phase scatter and largest jump (deg), amplitude scatter and
     largest excursion (fraction); robust z against the array; worst times as CASA strings."""
@@ -480,6 +536,7 @@ def gains(p: Products) -> dict:
             out[kind] = {"status": "UNAVAILABLE"}
             continue
         stat, worst, ok = defaultdict(dict), {}, 0
+        devs = []       # (antenna, time, spw, deviation): which solutions are off, for scan-limited rows
         for name, _ in files:
             try:
                 d = p.table(name)
@@ -492,6 +549,8 @@ def gains(p: Products) -> dict:
             for (spw, corr), g in d.groupby(["spw", "corr"]):
                 g = g.sort_values("x")
                 y = g.y.to_numpy(float)
+                dev = _wrap(y - np.median(y)) if quantity == "phase" else (y / np.median(y) - 1 if np.median(y) else y * 0)
+                devs += [(ant, float(t_), int(spw), float(v_)) for t_, v_ in zip(g.x.to_numpy(), dev)]
                 if quantity == "phase":
                     jump = np.abs(_wrap(np.diff(y))) if len(y) > 1 else np.array([0.0])
                     scatter = float(np.std(_wrap(y - np.median(y))))
@@ -509,10 +568,25 @@ def gains(p: Products) -> dict:
                 stat[key]["max_step"] = max(stat[key].get("max_step", 0.0), big)
         sc = {a: v["scatter"] for a, v in stat.items()}
         st = {a: v["max_step"] for a, v in stat.items()}
+        # solutions off by 5 robust sigma of the whole table, mapped to scans
+        bad = {}
+        if devs:
+            v = np.array([x[3] for x in devs])
+            sig = 1.4826 * float(np.median(np.abs(v - np.median(v)))) or 1e-12
+            scans = scan_times(p)
+            for ant, t_, spw, d_ in devs:
+                if abs(d_) > 5 * sig:
+                    b = bad.setdefault(ant, {"scans": set(), "spws": set(), "n_bad": 0})
+                    b["n_bad"] += 1
+                    b["spws"].add(spw)
+                    sc_ = time_to_scan(t_, scans)
+                    if sc_ is not None:
+                        b["scans"].add(sc_)
         out[kind] = {"status": _status(ok, len(files)), "quantity": quantity,
                      "scatter": {a: round(v, 4) for a, v in sorted(sc.items())}, "scatter_z": _robust_z(sc),
                      "max_step": {a: round(v, 4) for a, v in sorted(st.items())}, "max_step_z": _robust_z(st),
-                     "worst": worst}
+                     "worst": worst, "bad_solutions": {a: {"scans": sorted(b["scans"]), "spws": sorted(b["spws"]),
+                                                            "n_bad": b["n_bad"]} for a, b in sorted(bad.items())}}
     oks = [v["status"] for v in out.values()]
     return {"status": "UNAVAILABLE" if all(s == "UNAVAILABLE" for s in oks) else
             ("COMPLETE" if all(s == "COMPLETE" for s in oks) else "PARTIAL"), "tables": out}
@@ -539,11 +613,21 @@ def spectra(p: Products, table: dict | None) -> dict:
         ok += 1
         role = fc.field_role(field)
         d = d[d["corr"].isin(["RR", "LL"])]
-        found, coverage = [], {}
+        found, coverage, gaps, edges = [], {}, {}, []
         for (spw, corr), g in d.groupby(["spw", "corr"]):
             g = g.groupby("chan").agg(y=("y", "mean"), freq=("freq", "first")).reset_index()
             nchan = table[spw]["nchan"] if table and spw in table else None
-            coverage[str(spw)] = {"chan_present": int(len(g)), "nchan": nchan, "chan_ranges": ranges(g.chan)}
+            cr = ranges(g.chan)
+            coverage[str(spw)] = {"chan_present": int(len(g)), "nchan": nchan, "chan_ranges": cr}
+            # RFI the pipeline flagged in part: gap clusters, and deviations of either sign at their
+            # edges or on the islands between them
+            gc = gap_clusters(cr)
+            if gc:
+                gaps.setdefault(int(spw), gc)
+                ch, z = _chan_z(g.chan.to_numpy(), g.y.to_numpy())
+                for c_, z_ in zip(ch, z):
+                    if abs(z_) >= 6.0 and any(x["lo"] - 3 <= c_ <= x["hi"] + 3 for x in gc):
+                        edges.append({"spw": int(spw), "chan": int(c_), "z": round(float(z_), 1), "corr": corr})
             for a, b, lo, hi, z in _spikes(g.chan.to_numpy(), g.freq.to_numpy(), g.y.to_numpy()):
                 lab = labels.get(spw, "")
                 lines = []
@@ -553,7 +637,7 @@ def spectra(p: Products, table: dict | None) -> dict:
                     lines = ["HI"]
                 found.append({"spw": int(spw), "label": lab, "corr": corr, "chan": [a, b], "mhz": [lo, hi],
                               "z": z, "kind": "possible_line" if lines else "spike", "lines": lines})
-        fields[field] = {"role": role, "spikes": found, "coverage": coverage}
+        fields[field] = {"role": role, "spikes": found, "coverage": coverage, "gap_clusters": gaps, "edges": edges}
     # Merge across fields: the same frequency in many fields is persistent RFI, not a one-off.
     merged = defaultdict(lambda: {"fields": set(), "roles": set(), "z": 0.0, "mhz": [1e9, 0], "spw": None,
                                   "chan": [1e9, -1], "kinds": set(), "lines": set()})
@@ -595,7 +679,68 @@ def spectra(p: Products, table: dict | None) -> dict:
         if c["kind"] == "possible_line" and any(c["mhz"][0] <= hi + 0.05 and c["mhz"][1] >= lo - 0.05 for lo, hi in cal):
             c["kind"], c["also_on_calibrator"] = "spike", True
     return {"status": _status(ok, len(names)), "n_fields": len(fields), "n_target_fields": n_targets,
-            "candidates": cands, "fields": fields}
+            "candidates": cands, "regions": rfi_regions(fields, cands, table, observed), "fields": fields}
+
+
+def rfi_regions(fields: dict, cands: list[dict], table: dict | None, observed: dict, merge: int = 3) -> list[dict]:
+    """RFI regions per SPW, the unit a reviewer flags: spikes, gap-edge deviations and the
+    pipeline's partial flags (gap clusters) within `merge` channels of each other, joined. A region
+    needs evidence of leftover RFI (a spike or an edge deviation); a cleanly flagged gap is none.
+    `kind` is possible_line only for a region made of possible-line spikes alone."""
+    items = defaultdict(list)       # spw -> [(lo, hi, field, role, kind, z, lines)]
+    for f, v in fields.items():
+        for s in v["spikes"]:
+            items[s["spw"]].append((s["chan"][0], s["chan"][1], f, v["role"], s["kind"], s["z"], s.get("lines", [])))
+        for e in v.get("edges", []):
+            items[e["spw"]].append((e["chan"], e["chan"], f, v["role"], "edge", e["z"], []))
+        for spw, gc in v.get("gap_clusters", {}).items():
+            for x in gc:
+                items[int(spw)].append((x["lo"], x["hi"], f, v["role"], "gap", 0.0, []))
+    n_targets = sum(v["role"] == "target" for v in fields.values())
+    out = []
+    for spw, its in items.items():
+        its.sort()
+        groups, cur = [], None
+        for it in its:
+            if cur and it[0] <= cur["hi"] + merge:
+                cur["hi"] = max(cur["hi"], it[1])
+                cur["items"].append(it)
+            else:
+                cur = {"lo": it[0], "hi": it[1], "items": [it]}
+                groups.append(cur)
+        for g in groups:
+            ev = [it for it in g["items"] if it[4] != "gap"]
+            if not ev:
+                continue
+            kinds = {it[4] for it in ev}
+            has_gap = any(it[4] == "gap" for it in g["items"])
+            ev_fields = {it[2] for it in ev}
+            roles = {fields[f]["role"] for f in ev_fields}
+            line = kinds == {"possible_line"} and not has_gap
+            t = table.get(spw) if table else None
+            if t is not None:
+                f0, df = t["f0"], t["df"]
+                mhz = sorted([round((f0 + g["lo"] * df) / 1e6, 4), round((f0 + g["hi"] * df) / 1e6, 4)])
+            else:
+                ms = [c["mhz"] for c in cands if c["spw"] == spw and c["chan"][0] <= g["hi"] and c["chan"][1] >= g["lo"]]
+                mhz = [min(m[0] for m in ms), max(m[1] for m in ms)] if ms else [None, None]
+            n_hit = sum(fields[f]["role"] == "target" for f in ev_fields)
+            out.append({"spw": spw, "label": (t or {}).get("label", "") if t is not None else "",
+                        "chan": [int(g["lo"]), int(g["hi"])], "mhz": mhz, "width": int(g["hi"] - g["lo"] + 1),
+                        "n_spikes": sum(it[4] in ("spike", "possible_line") for it in ev),
+                        "n_edges": sum(it[4] == "edge" for it in ev), "has_gap": has_gap,
+                        "max_z": max(abs(it[5]) for it in ev), "n_fields": len(ev_fields),
+                        "n_target_fields_hit": n_hit, "n_target_fields_observed": len(observed.get(spw, ())),
+                        "frac_target_fields": round(n_hit / n_targets, 3) if n_targets else None,
+                        "roles": sorted(roles), "kind": "possible_line" if line else "rfi",
+                        "lines": sorted({ln for it in ev for ln in it[6]}), "example_fields": sorted(ev_fields)[:5]})
+    # a possible line also seen on a calibrator, in any SPW, is RFI (as for the candidates)
+    cal = [r["mhz"] for r in out if "calibrator" in r["roles"] and None not in r["mhz"]]
+    for r in out:
+        if r["kind"] == "possible_line" and None not in r["mhz"] and any(
+                r["mhz"][0] <= hi + 0.05 and r["mhz"][1] >= lo - 0.05 for lo, hi in cal):
+            r["kind"], r["also_on_calibrator"] = "rfi", True
+    return sorted(out, key=lambda r: (r["spw"], r["chan"][0]))
 
 
 def time_outliers(p: Products, k: float = 8.0) -> dict:
@@ -675,6 +820,76 @@ def antennas(p: Products) -> dict:
         z = _robust_z(rel)
         out[_field_of(name, "amp_ant1")] = {"amp_rel_to_array": {k: round(v, 3) for k, v in sorted(rel.items())}, "z": z}
     return {"status": _status(ok, len(names)), "fields": out}
+
+
+BASELINE_KINDS = {"amp_ant1": "amp", "ampresid_uvwave": "resid", "phase_ant1": "phase"}
+
+
+def _baseline_z(d, quantity: str):
+    """One export of one calibrator field (RR/LL rows) -> {(spw, corr, baseline): (z, ratio, frac_scans)}:
+    each baseline's median over scans against all baselines of that SPW and correlation (robust z),
+    and the fraction of scans in which the baseline alone is that far off."""
+    import numpy as np
+    out = {}
+    d = d[d["corr"].isin(["RR", "LL"]) & (d.ant1name.astype(str) != "*")]
+    if not len(d):
+        return out
+    a1, a2 = d.ant1name.map(_ant), d.ant2name.map(_ant)
+    d = d.assign(bl=[f"{min(x, y)}&{max(x, y)}" for x, y in zip(a1, a2)], v=d.y.astype(float))
+    d = d[a1.to_numpy() != a2.to_numpy()]
+    if quantity == "phase":
+        d = d.assign(v=_wrap(d.v))
+    for (spw, corr), g in d.groupby(["spw", "corr"]):
+        per_bl = g.groupby("bl").v.median()
+        if len(per_bl) < 8:
+            continue
+        med = float(per_bl.median())
+        mad = 1.4826 * float(np.median(np.abs(per_bl - med))) or 1e-12
+        z = (per_bl - med) / mad
+        # per scan: the same z within each scan
+        sc = g.groupby(["scan", "bl"]).v.median().reset_index()
+        sc["z"] = sc.groupby("scan").v.transform(lambda v: (v - v.median()) / (1.4826 * np.median(np.abs(v - v.median())) or 1e-12))
+        frac = sc.assign(hit=sc.z.abs() >= 5).groupby("bl").hit.mean()
+        for bl, zz in z.items():
+            ratio = float(per_bl[bl] / med) if quantity == "amp" and med else None
+            out[(int(spw), str(corr), bl)] = (float(zz), ratio, float(frac.get(bl, 0.0)))
+    return out
+
+
+def baselines(p: Products, k: float = 6.0) -> dict:
+    """Calibrators: baselines far from the others in amplitude, residual amplitude or phase
+    (amp_ant1, ampresid_uvwave, phase_ant1 exports), per SPW and correlation. A bad baseline sits
+    below the cloud in amp vs uvdist / antenna, often in one correlation only. Only |z| >= k in amp
+    or resid is listed (with the phase z for context)."""
+    fields = sorted({_field_of(n, kind) for kind in BASELINE_KINDS for n in p.names("scan_plots_txt/", f"_{kind}.txt")
+                     if fc.field_role(_field_of(n, kind)) == "calibrator"})
+    if not fields:
+        return {"status": "UNAVAILABLE"}
+    outliers, ok, total, field_spws = [], 0, 0, {}
+    for field in fields:
+        zs = {}
+        for kind, q in BASELINE_KINDS.items():
+            name = f"scan_plots_txt/field_{field}_{kind}.txt"
+            if not p.has(name):
+                continue
+            total += 1
+            try:
+                zs[q] = _baseline_z(p.table(name), q)
+                ok += 1
+            except Exception:
+                continue
+        keys = set(zs.get("amp", {})) | set(zs.get("resid", {}))
+        field_spws[field] = sorted({k[0] for k in keys})
+        for key in sorted(keys):
+            amp, resid, ph = (zs.get(q, {}).get(key) for q in ("amp", "resid", "phase"))
+            if max(abs(amp[0]) if amp else 0, abs(resid[0]) if resid else 0) < k:
+                continue
+            spw, corr, bl = key
+            outliers.append({"field": field, "baseline": bl, "spw": spw, "corr": corr,
+                             "amp_z": round(amp[0], 1) if amp else None, "amp_ratio": round(amp[1], 3) if amp and amp[1] else None,
+                             "resid_z": round(resid[0], 1) if resid else None, "phase_z": round(ph[0], 1) if ph else None,
+                             "frac_scans": round(max(amp[2] if amp else 0, resid[2] if resid else 0), 3)})
+    return {"status": _status(ok, total), "fields": fields, "field_spws": field_spws, "outliers": outliers}
 
 
 def uvresid(p: Products) -> dict:
@@ -775,7 +990,7 @@ def compute(src, sections=None) -> dict:
                  "manual_flags": lambda: manual_flags(p, table), "delays": lambda: delays(p),
                  "bandpass": lambda: bandpass(p, table), "gains": lambda: gains(p),
                  "spectra": lambda: spectra(p, table), "time": lambda: time_outliers(p),
-                 "antennas": lambda: antennas(p), "uvresid": lambda: uvresid(p), "weights": lambda: weights(p),
+                 "antennas": lambda: antennas(p), "baselines": lambda: baselines(p), "uvresid": lambda: uvresid(p), "weights": lambda: weights(p),
                  "casa_logs": lambda: casa_logs(p)}
         for k, f in steps.items():
             if sections and k not in sections:
