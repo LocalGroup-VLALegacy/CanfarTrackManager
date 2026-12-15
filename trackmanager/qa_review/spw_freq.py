@@ -186,6 +186,22 @@ def tap_setups(code: str, cache_dir, tap_url: str = "https://data-query.nrao.edu
     return data
 
 
+def overlay_products(tap: dict[int, Spw] | None, prod: dict[int, Spw], src: str) -> tuple[dict[int, Spw], str]:
+    """A track's SDM-indexed table: TAP's full SPW list, with the exact entries of a products'
+    spw_definitions.npy put in by SDM index. A products file lists only the SPWs of its own MS (8 of a
+    20A-346 speclines track's 30+), so it refines TAP and never replaces it; without TAP it is all
+    there is (re-keyed by SDM index where known)."""
+    if not tap:
+        return {(s["sdm_index"] if s.get("sdm_index") is not None else k): s for k, s in prod.items()}, "products"
+    out, n = dict(tap), 0
+    for s in prod.values():
+        i = s.get("sdm_index")
+        if i is not None and i in out:
+            out[i] = s
+            n += 1
+    return out, (f"{src}+products" if n else src)
+
+
 class FreqMapper:
     """Per-track SPW tables from products and TAP. `table(track_id, project)` -> (table, source)."""
 
@@ -240,8 +256,6 @@ class FreqMapper:
     def table(self, track_id: str, project: str, dtype: str | None = None) -> tuple[dict[int, Spw] | None, str]:
         """The track's table, indexed by MS SPW id when `dtype` is given and a numbering scheme was
         chosen for (project, dtype); by SDM index otherwise."""
-        if track_id in self.products:
-            return self.products[track_id][0], "products"
         p = self.project(project) if project else None
         table, src = None, "none"
         if p:
@@ -250,6 +264,8 @@ class FreqMapper:
                 table, src = table_from_tap_row(p["eb_rows"][did]), "tap"
             elif len(p.get("setups", {})) == 1:
                 table, src = table_from_tap_row(next(iter(p["setups"].values()))), "tap_project"
+        if track_id in self.products:
+            table, src = overlay_products(table or None, self.products[track_id][0], src)
         if not table:   # a setup TAP lists without SPWs
             return None, "none"
         if table is not None and dtype is not None:

@@ -95,3 +95,14 @@ def test_survey_reader_and_bands(tmp_path):
     bands = rfi_reference.bands(bins)
     assert len(bands) == 1 and abs(bands.peak_mhz[0] - 1090.0) < 0.2
     assert "ADS-B" in bands.known_source[0]
+
+
+def test_products_table_refines_tap_never_replaces_it():
+    tap = {i: sf.Spw(f0=1.0e9 + i * 64e6, df=1e6, nchan=64, name=f"EVLA_L#A0C0#{i}", label="", sdm_index=i)
+           for i in range(4)}
+    exact = sf.Spw(f0=1.0e9 + 2 * 64e6 + 0.5e6, df=1e6, nchan=64, name="EVLA_L#A0C0#2", label="HI", sdm_index=2)
+    table, src = sf.overlay_products(tap, {0: exact}, "tap")    # MS id 0 = SDM SPW 2
+    assert sorted(table) == [0, 1, 2, 3] and table[2] is exact and table[0] is tap[0]
+    assert src == "tap+products"
+    alone, src = sf.overlay_products(None, {0: exact}, "none")
+    assert list(alone) == [2] and src == "products"
