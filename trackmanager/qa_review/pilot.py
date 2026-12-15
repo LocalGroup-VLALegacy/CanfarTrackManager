@@ -147,7 +147,8 @@ def selection(row: dict, uni: dict) -> dict:
     out["scan"] = set(_ints(row["scan"])) or uni["scan"]
     ch = set()
     for spw, a, b in _spw_sel(row["spw"]):
-        ch |= {(s, c) for s, c in uni["chan"] if s == spw and (a is None or a <= c <= b)}
+        ch |= {(s, c) for s, c in uni["chan"] if s == spw and (a is None or a <= c <= b)} if a is None or b - a > 64 \
+            else {(spw, c) for c in range(a, b + 1)} & uni["chan"]
     out["chan"] = ch if row["spw"] else uni["chan"]
     bl = set()
     for part in [p.strip() for p in row["antenna"].split(",") if p.strip()]:
@@ -164,8 +165,8 @@ def _jac(a: set, b: set) -> float:
     return len(a & b) / len(a | b) if a | b else 1.0
 
 
-def match(r1: dict, r2: dict, uni: dict) -> tuple[float, dict]:
-    s1, s2 = selection(r1, uni), selection(r2, uni)
+def match(r1: dict, r2: dict, uni: dict, s1=None, s2=None) -> tuple[float, dict]:
+    s1, s2 = s1 or selection(r1, uni), s2 or selection(r2, uni)
     per = {k: round(_jac(s1[k], s2[k]), 3) for k in AXES}
     score = 1.0
     for v in per.values():
@@ -177,7 +178,9 @@ def set_f1(candidates: list[dict], human: list[dict], uni: dict) -> dict:
     """Graded precision / recall / F1 of candidate rows against human rows."""
     if not candidates and not human:
         return {"precision": None, "recall": None, "f1": None, "per_human": [], "per_candidate": []}
-    m = [[match(c, h, uni) for h in human] for c in candidates]
+    sc = [selection(c, uni) for c in candidates]        # each row's sets once, not per pair
+    sh = [selection(h, uni) for h in human]
+    m = [[match(c, h, uni, a, b) for h, b in zip(human, sh)] for c, a in zip(candidates, sc)]
     per_c = [max((x[0] for x in row), default=0.0) for row in m]
     per_h = []
     for j, h in enumerate(human):
@@ -363,6 +366,7 @@ def benchmark(cfg: dict, ref, jobs: int = 1, out=None, limit: int | None = None,
         by_cat = defaultdict(list)
         for x in sc["per_human"]:
             by_cat[x["row"]["category"]].append(x["best"])
+        log(f"benchmark: {name}: {len(cands)} candidates, {len(human)} rows, F1 {sc['f1']}")
         tracks.append({"source": name, "sdm": m.get("sdm"), "dtype": m.get("dtype"), "n_candidates": len(cands),
                        "n_human": len(human), "precision": sc["precision"], "recall": sc["recall"], "f1": sc["f1"],
                        "candidate_best_by_check": {k: [round(sum(v) / len(v), 3), len(v)] for k, v in by_check.items()},
