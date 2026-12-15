@@ -74,11 +74,26 @@ check is reported as *not done*, never as passed. Products made before 2026-12 h
 - **Template rows fit the setup** (`setup_fit`).
   - A template row naming an SPW the setup lacks, or channels past an SPW's end, was written for
     another correlator setup.
-  - 20A-346 has two main setups. In the 2022 D-configuration one, every SPW index after 2 is one
-    lower, so `8:40~63` lands on OH1665/1667 and `31:12~26` does not exist.
-    `corpus_summary.md` lists the projects with more than one setup.
-  - Propose the equivalent row for this setup, using `spw_definitions.npy` to find the same
-    frequencies.
+  - **The template was written for one setup:** the 20A-346 main setup (`8084ef4286e4` in
+    `template_audit.csv`). Rows are judged by frequency, never by SPW number alone.
+  - **20A-346 second setup** (`0ac021c469ce`, 2022 D configuration). Each SPW number names the
+    next window up:
+    - `16:0~12` lands at 1051–1065 MHz instead of the 987–1000 MHz band edge;
+    - `19`, `20`, `24` and `25` each land one 64 MHz window higher;
+    - `8:40~63` lands on a narrow line window near 1652 MHz instead of 1680–1704 MHz;
+    - `31:12~26`, `31:51~63` and the OH1612 row `7:400~511` don't fit at all.
+
+    Reviewers left almost all of these unticked. On this setup, don't propose ticking a template
+    row. Propose the row that covers the intended frequencies instead (for example `7:40~63` for
+    1680–1704 MHz).
+  - **Other projects** (14A-235, 14B-088, 17B-162, 22B-225, 23A-148, 23B-317, 24B-224, …). The
+    20A-346 template was copied into their sheets, and its rows mostly don't fit. In 22B-225,
+    23A-148, 23B-317 and 24B-224, `0:27~33` and `0:38~44` fall at 1374–1417 MHz, inside the HI
+    windows. **Never tick these.** Translate the intended frequency into this setup's SPWs, or
+    propose nothing.
+  - To translate a row, use `spw_definitions.npy` (or the setup's table in `spw_setups.json`) to
+    find the channels at the same frequencies. `corpus_summary.md` lists the projects with more
+    than one setup.
 - **Applied flags took effect** (`flags_applied`). A channel flag with no scan, time or antenna
   limit must leave those channels absent in every matching field's spectrum. If they are still
   there, the flag did not apply (a malformed row, a field-name mismatch, or the pipeline skipping
@@ -99,12 +114,46 @@ check is reported as *not done*, never as passed. Products made before 2026-12 h
   - **HI window on targets.** `possible_line` spikes are left alone: M31/M33 HI and Galactic HI
     near 1420.4 MHz are real emission. Galactic HI on calibrators is handled by the pipeline's
     MW-HI flagging (`config_files`).
-- **Where reviewers flag most.** The commonest bands are aircraft DME/ADS-B at 1025–1150 MHz
-  (1030 and 1090 strongest), the radar near 1332 MHz, PCS at about 1917–1995 MHz, GPS L5/L2/L1,
-  GOES near 1680 MHz, Inmarsat at 1525–1560 MHz and Iridium at 1616–1626 MHz.
-  - Exact ranges, per-configuration occupancy and survey levels: `rfi_frequencies.md`.
-  - The template already covers some of these. When a template row was left unticked for this
-    track and the spike is there, propose ticking it rather than writing a new row.
+- **Where reviewers flag most.** Values below are the fraction of tracks that observed the band
+  and flagged it (`occ_chan_peak`, bundle `2026-12-15-2`). Current values, and the split by
+  configuration and era, are in `rfi_frequencies.md`.
+  - Flagged in about a quarter to a third of tracks, and steady in the 2026 RFI survey: aircraft
+    DME/ADS-B at 1082–1151 MHz (1090 strongest); SSR at 1023–1047 MHz (1030); the radar at
+    1324–1344 MHz; GOES at 1670–1704 MHz.
+  - PCS at 1917–1953 MHz is flagged in about a quarter of tracks, but the survey sees it in only
+    26% of scans. Expect it on some tracks, not all.
+  - GPS L5 / DME at 1164–1180 MHz is flagged in about a quarter of tracks, most in A configuration
+    (40%), though the survey sees it only weakly.
+  - Flagged in 5–17% of tracks:
+    - PCS at 1957–1979 MHz;
+    - DME at 988–1003 MHz;
+    - GLONASS L2 / radar at 1243–1297 MHz;
+    - Inmarsat at 1522–1564 MHz;
+    - Iridium at 1614–1625 MHz;
+    - GPS L1 at 1574–1577 MHz and GPS L2 near 1227 MHz;
+    - Galileo E5b near 1205 MHz.
+  - **By configuration:** most bands are flagged most in B and C configurations. GPS L5 and
+    Galileo E5b (1164–1215 MHz) are flagged most in A configuration.
+- **Flagged bands with no survey counterpart.** Don't call these RFI from the frequency alone.
+  - **1999.5–2011.5 MHz** is the top edge of the band: almost never on calibrators, nothing in the
+    survey. It is baseband edge noise, so use category `band_edge`, not `rfi`.
+  - **1795–1834 MHz and 1627–1646 MHz** show weak or no survey signal. They may be RFI that has
+    gone since older tracks, or instrumental. Flag them only on this track's own evidence.
+  - **1423.3–1423.5 MHz** sits at the blue edge of the M31 HI range (about −610 km/s). On targets,
+    check the target's HI velocity range before treating a feature here as RFI.
+- **Template rows: which to tick** (20A-346 main setup only; `frac_applied` in
+  `template_audit.csv`, bundle `2026-12-15-2`).
+
+  | Row | How often reviewers kept it | What to do |
+  |---|---|---|
+  | `7:400~511` (OH1612, 1615 MHz, speclines); `31` (1948–2012 MHz, continuum); `18:55~63` (1171–1180 MHz, continuum) | 85–93% | Expect them ticked. If unticked and the spike is there, propose ticking. |
+  | `24`, `25` (1500–1628 MHz); `19`, `20` (1180–1308 MHz); `16:0~12` (988–1001 MHz band edge); `0:27~33`, `0:38~44` (1027–1045 MHz) in continuum | 53–69% | Propose ticking when the spectrum shows RFI there in this track. |
+  | `0:27~33`, `0:38~44` in speclines | 28–31% | Only with clear evidence. |
+  | `8:40~63` (1680–1704 MHz) | 11% in speclines, 35% in continuum | Only with clear evidence. |
+  | `31:12~26`, `31:51~63` | 23–24% | Only with clear evidence. |
+
+  Proposing to tick an existing template row is better than writing a new row for the same
+  channels.
 - **Calibrators first.** RFI on the bandpass or flux calibrator corrupts every target through the
   bandpass. `bp_channel_spike` (a spike in the array-median bandpass) is the strongest single
   reason to RESTART with a flag.
