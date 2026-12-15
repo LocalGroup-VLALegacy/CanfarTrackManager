@@ -10,6 +10,8 @@
         residual checks of one product set, against reference/current when a config is given
   lookup FMIN FMAX --config qa_review.yaml
         what the current reference says about a frequency range (MHz)
+  pilot --config qa_review.yaml --tracks DIR --products DIR [--out DIR]
+        check every iteration of a run root; score candidate rows against the reviewers' rows
   taxonomy --flags DIR [--top N]
         commonest flag descriptions that no category rule matches
 """
@@ -49,6 +51,11 @@ def main(argv=None) -> int:
     lk.add_argument("fmin", type=float)
     lk.add_argument("fmax", type=float)
     lk.add_argument("--config", required=True)
+    pl = sub.add_parser("pilot")
+    pl.add_argument("--config", required=True)
+    pl.add_argument("--tracks", required=True, help="run root's tracks/ (iter_<n>/inputs/manual_flagging.txt)")
+    pl.add_argument("--products", required=True, help="run root's calibrated/products/")
+    pl.add_argument("--out", help="default: <reference_root>/pilot/<date>/")
     tx = sub.add_parser("taxonomy")
     tx.add_argument("--flags", required=True)
     tx.add_argument("--top", type=int, default=40)
@@ -84,6 +91,16 @@ def main(argv=None) -> int:
     if a.cmd == "lookup":
         ref = reference.Reference.at(reference.load_config(a.config)["reference_root"])
         print(json.dumps(ref.lookup(a.fmin, a.fmax), indent=1, default=str))
+        return 0
+    if a.cmd == "pilot":
+        import datetime as dt
+
+        from . import pilot
+        root = reference.load_config(a.config)["reference_root"]
+        ref = reference.Reference.at(root)
+        out = Path(a.out) if a.out else Path(root) / "pilot" / dt.date.today().isoformat()
+        pilot.run(a.products, a.tracks, ref, ref.thresholds, out)
+        print(f"wrote {out / 'pilot.md'}")
         return 0
     if a.cmd == "taxonomy":
         import pandas as pd
