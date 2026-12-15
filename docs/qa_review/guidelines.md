@@ -142,8 +142,24 @@ check is reported as *not done*, never as passed. Products made before 2026-12 h
   Propose the region's channel range ±1 channel; flagging channels that are already flagged costs
   nothing. A gap that the pipeline flagged cleanly, with nothing left at its edges, is not a
   region.
-  - Rank them by `persistent`, then by `reference_max_occ` (how often reviewers flag that
-    frequency), then by `n_fields`.
+  - Rank them by `confidence`, then `persistent`, then `reference_max_occ` (how often reviewers
+    flag that frequency), then `n_fields`.
+  - **Confidence** (`residual_check`; benchmark of 176 first iterations against the rows reviewers
+    applied, 2026-12-15). Strength and spread decide what reviewers flag; a line SPW does not.
+
+    | Confidence | Rule | Per track | Flagged by reviewers |
+    |---|---|---|---|
+    | high | persistent, max z ≥ `rfi_high_z` (30), in ≥ half the targets or on a calibrator | 1.6 | 30% |
+    | medium | persistent, max z ≥ `rfi_medium_z` (15) | 2.8 | 9% |
+    | low | the `rfi_low_rows` (2) strongest of the rest | 2 | 6% |
+    | none: report only | the rest | 17 | 1% |
+
+    Propose high and medium regions; add the low ones for the reviewer to judge. Most other
+    reviewer RFI rows flag a whole SPW in one field and scan: RFI confined in time, which the
+    time-averaged spectra don't localize.
+  - **SPW mostly lost** (`spw_rfi_dominated`): when the median target has lost ≥ `spw_lost_frac`
+    (40%) of the SPW to pipeline flags and RFI regions, propose the whole SPW at low confidence.
+    Reviewers flag such SPWs whole in fewer than 1 in 10 cases; they usually flag the regions.
     - `persistent`: seen on a calibrator, or in at least `spike_min_fields` (2) of the target
       fields that observed that SPW *and* at least `spike_min_fields_frac` of them. With one to
       three targets, a spike in a single target is not persistent: check `time` for a burst.
@@ -200,12 +216,14 @@ check is reported as *not done*, never as passed. Products made before 2026-12 h
   Proposing to tick an existing template row is better than writing a new row for the same
   channels.
 - **Calibrators first.** RFI on the bandpass or flux calibrator corrupts every target through the
-  bandpass. `bp_channel_spike` (a spike in the array-median bandpass) is the strongest single
-  reason to RESTART with a flag.
+  bandpass. A `bp_channel_spike` (a spike in the array-median bandpass) needs a row on its
+  channels, all antennas. Its confidence is low: reviewers usually cover it with the calibrator's
+  RFI region instead.
 - **Scans that vary** (`scan_variability`; `scan_var_ratio`, `scan_var_max_base`). A scan whose
   channel-averaged amplitude scatters far more than the field's quiet scans (both correlations).
-  Judged only on fields bright enough that the amplitude is not noise. Propose field + scans + SPWs
-  (reviewers write these as "large amp variations").
+  Judged only on fields bright enough that the amplitude is not noise. Report it; propose field +
+  scans + SPWs only when the amp vs time plot confirms it (reviewers write these as "large amp
+  variations", but across the corpus the check's scans rarely match theirs).
 - **Time-limited RFI** (`time_burst`: single-integration jumps of at least `time_event_min_z` in
   at least `time_burst_min_spws` SPWs). Many are scan starts. Look at the field's amp vs time plot;
   when the event is real, propose a row with the field, scan and the event's start/end, widened by
@@ -219,7 +237,9 @@ check is reported as *not done*, never as passed. Products made before 2026-12 h
   antenna usually means a bad antenna or an RFI-hit delay calibrator. Propose flagging the antenna
   on the affected SPWs, or report it if every SPW is affected.
 - **Bandpass**:
-  - `bp_amp_outlier` (`bp_amp_dev_z`): an antenna's normalized bandpass departs from the array's;
+  - `bp_amp_outlier` (`bp_amp_dev_z`): an antenna's normalized bandpass departs from the array's.
+    Report it; it raises the confidence of other findings on that antenna but is not a row by
+    itself (reviewers almost never flag these).
   - `bp_phase_outlier` (`bp_phase_rms_z`): a noisy bandpass phase.
 
   Flag that antenna in that SPW. If it happens in most SPWs, flag the antenna, and consider refant
@@ -270,8 +290,15 @@ check is reported as *not done*, never as passed. Products made before 2026-12 h
   - Single channels are written as a range (`7:363~363`).
 - **Smallest selection that removes the problem.** Use field, scan and time when the evidence is
   local; don't flag whole SPWs for a few channels.
-- **Description.** `<category>: <reason>`, using the categories in `corpus_summary.md` (rfi,
-  bad_antenna, bad_baseline, gain_phase, …). The agent prefixes `[AGENT]`.
+- **Description.** `<category>: <reason> (confidence: high|medium|low)`, using the categories in
+  `corpus_summary.md` (rfi, bad_antenna, bad_baseline, gain_phase, …). The agent prefixes
+  `[AGENT]`. Use the finding's `confidence`:
+  - high: `baseline_outlier`; RFI regions as in §3.2;
+  - medium: an antenna named by two check families (bandpass, delay, gain, calibrator amplitude);
+  - low: an antenna named by one family; `bp_channel_spike`; `spw_rfi_dominated`.
+
+  `bp_amp_outlier` and `scan_variability` are reported, not proposed: their rows rarely matched
+  reviewers' (0.013, 0.007). A few low rows are fine. The reviewer decides whether to keep them.
 - **No duplicates.** Don't propose a row already in `manual_flagging.txt` or already in the sheet.
 - **Cite evidence.** Each row carries the findings it rests on.
 

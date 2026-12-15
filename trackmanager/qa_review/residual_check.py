@@ -40,7 +40,19 @@ DEFAULT_THRESHOLDS = {
     "scan_var_ratio": 2.5, "scan_var_max_base": 0.25,
     # single-integration amplitude jumps (time_event_min_z) are reported when they span this many SPWs
     "time_burst_min_spws": 2,
+    # confidence of a proposed RFI row (benchmark 2026-12-15, guidelines §3.2): high = persistent,
+    # max z >= rfi_high_z and in >= rfi_high_frac of the targets or on a calibrator; medium =
+    # persistent and max z >= rfi_medium_z; low = the rfi_low_rows strongest of the rest; the
+    # others are reported only
+    "rfi_high_z": 30.0, "rfi_high_frac": 0.5, "rfi_medium_z": 15.0, "rfi_low_rows": 2,
+    # an SPW losing at least this fraction of its channels (pipeline flags in the median target,
+    # plus RFI regions) gets a low-confidence whole-SPW row
+    "spw_lost_frac": 0.4,
 }
+
+# confidence of a proposed row, written into its description: high, medium or low; a finding
+# without one is reported, not proposed
+CONFIDENCE = ("high", "medium", "low")
 
 
 def _fields_matching(pattern: str, fields: list[str]) -> list[str]:
@@ -113,6 +125,28 @@ def _baseline_findings(b: dict, th) -> list[dict]:
     return out
 
 
+# antenna checks by family: an antenna named by two families is medium confidence, one family low
+# (benchmark 2026-12-15: each alone matches reviewers' rows at 0.06-0.10); bp_amp_outlier is reported
+# only (0.013) but corroborates
+ANTENNA_FAMILY = {"bp_amp_outlier": "bandpass", "bp_phase_outlier": "bandpass", "delay_outlier": "delay",
+                  "gain_max_step_outlier": "gain", "gain_scatter_outlier": "gain", "calibrator_antenna_amp": "amp"}
+
+
+def _calibration_confidence(findings: list[dict]) -> None:
+    fams = defaultdict(set)
+    for f in findings:
+        if f["check"] in ANTENNA_FAMILY:
+            fams[f["antenna"]].add(ANTENNA_FAMILY[f["check"]])
+    for f in findings:
+        k = f["check"]
+        if k == "baseline_outlier":
+            f["confidence"] = "high"          # matches reviewers' rows at 0.81
+        elif k == "bp_channel_spike":
+            f["confidence"] = "low"
+        elif k in ANTENNA_FAMILY and k != "bp_amp_outlier":
+            f["confidence"] = "medium" if len(fams[f["antenna"]]) >= 2 else "low"
+
+
 def time_checks(metrics: dict, th=DEFAULT_THRESHOLDS) -> dict:
     """Problems confined in time, which the time-averaged spectra dilute:
       - scan_variability: scans whose amplitude varies far more than the field's quiet scans
@@ -175,9 +209,53 @@ def residual_rfi(metrics: dict, reference=None, th=DEFAULT_THRESHOLDS) -> dict:
                     "reference_max_occ": ref.get("max_occ_chan"), "known_sources": ref.get("known_sources", []),
                     "survey_hit": bool(ref.get("survey_bands")), "example_fields": c["example_fields"],
                     "evidence": ["spectra.candidates", *(["reference.rfi_occupancy"] if ref else [])]})
-    out.sort(key=lambda f: (f["check"] != "residual_rfi", not f.get("persistent"),
+    _rfi_confidence(out, th)
+    out += _spw_lost(metrics, out, th)
+    rank = {c: i for i, c in enumerate(CONFIDENCE)}
+    out.sort(key=lambda f: (f["check"] != "residual_rfi", rank.get(f.get("confidence"), 9), not f.get("persistent"),
                             -(f.get("reference_max_occ") or 0), -f.get("n_fields", 0)))
     return {"status": "COMPLETE", "findings": out}
+
+
+def _rfi_confidence(findings: list[dict], th) -> None:
+    rest = []
+    for f in findings:
+        if f["check"] != "residual_rfi":
+            continue
+        z, wide = f["max_z"] or 0, (f["frac_target_fields"] or 0) >= th["rfi_high_frac"] or "calibrator" in f["roles"]
+        f["confidence"] = ("high" if f["persistent"] and z >= th["rfi_high_z"] and wide
+                           else "medium" if f["persistent"] and z >= th["rfi_medium_z"] else None)
+        if f["confidence"] is None:
+            rest.append(f)
+    for f in sorted(rest, key=lambda f: -(f["max_z"] or 0))[:int(th["rfi_low_rows"])]:
+        f["confidence"] = "low"
+
+
+def _spw_lost(metrics: dict, findings: list[dict], th) -> list[dict]:
+    """SPWs mostly lost to the pipeline's flags (median target field) and RFI regions: a whole-SPW
+    row, low confidence (reviewers usually flag the regions instead)."""
+    import statistics
+    present: dict[int, list[float]] = defaultdict(list)
+    nchan: dict[int, int] = {}
+    for v in (metrics.get("spectra", {}).get("fields") or {}).values():
+        if v.get("role") != "target":
+            continue
+        for spw, c in (v.get("coverage") or {}).items():
+            if c.get("nchan"):
+                present[int(spw)].append(c["chan_present"] / c["nchan"])
+                nchan[int(spw)] = c["nchan"]
+    chans: dict[int, set] = defaultdict(set)
+    for f in findings:
+        if f["check"] == "residual_rfi":
+            chans[f["spw"]] |= set(range(f["chan"][0], f["chan"][1] + 1))
+    out = []
+    for spw, fr in sorted(present.items()):
+        flagged, rfi = 1 - statistics.median(fr), len(chans[spw]) / nchan[spw]
+        if flagged + rfi >= th["spw_lost_frac"] and chans[spw]:
+            out.append({"check": "spw_rfi_dominated", "spw": spw, "frac_pipeline_flagged": round(flagged, 3),
+                        "frac_rfi_regions": round(rfi, 3), "confidence": "low",
+                        "evidence": ["spectra.fields.*.coverage", "residual_rfi"]})
+    return out
 
 
 def calibration(metrics: dict, th=DEFAULT_THRESHOLDS) -> dict:
@@ -212,6 +290,7 @@ def calibration(metrics: dict, th=DEFAULT_THRESHOLDS) -> dict:
                 out.append({"check": "calibrator_antenna_amp", "field": field, "antenna": ant, "z": z,
                             "ratio": v["amp_rel_to_array"].get(ant), "evidence": [f"antennas.fields.{field}"]})
     out += _baseline_findings(metrics.get("baselines") or {}, th)
+    _calibration_confidence(out)
     for field, v in (metrics.get("uvresid", {}).get("fields") or {}).items():
         if v.get("resid_scatter_frac") and v["resid_scatter_frac"] >= th["uvresid_scatter_frac"]:
             out.append({"check": "calibrator_residual_scatter", "field": field, "value": v["resid_scatter_frac"],

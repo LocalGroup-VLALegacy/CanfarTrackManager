@@ -78,45 +78,61 @@ def human_rows(prev_text: str, next_text: str) -> list[dict]:
 
 
 def candidate_rows(chk: dict) -> list[dict]:
-    """Baseline proposer: one row per actionable finding, by the guidelines' rules (§3.2, §3.3).
-    Possible lines, report-only findings and pipeline findings give no row."""
+    """Baseline proposer: one row per finding that carries a confidence (residual_check), by the
+    guidelines' rules (§3.2, §3.3, §4). The description is `<category>: <reason> (confidence: c)`;
+    findings without a confidence (possible lines, report-only checks) give no row."""
     rows = []
-    add = lambda check, desc, **sel: rows.append({"field": "", "scan": "", "spw": "", "antenna": "", "corr": "",
-                                                  **sel, "desc": desc, "check": check, "source": "candidate"})
     spws = lambda v: ",".join(str(x) for x in sorted(v))
+
+    def add(f, desc, **sel):
+        c = f.get("confidence") or "low"
+        rows.append({"field": "", "scan": "", "spw": "", "antenna": "", "corr": "", **sel,
+                     "desc": f"{desc} (confidence: {c})", "confidence": c, "check": f["check"], "source": "candidate"})
+
     for f in chk.get("residual_rfi", {}).get("findings", []):
-        if f["check"] != "residual_rfi":
+        if not f.get("confidence"):
+            continue
+        if f["check"] == "spw_rfi_dominated":
+            add(f, f"rfi: SPW {f['spw']} mostly lost ({f['frac_pipeline_flagged']:.0%} pipeline-flagged, "
+                   f"{f['frac_rfi_regions']:.0%} RFI regions)", spw=str(f["spw"]))
             continue
         c0, c1 = f["chan"]
-        fields = "" if f.get("persistent") else ",".join(f.get("example_fields", []))
-        add("residual_rfi", f"RFI {', '.join(f.get('known_sources') or [])}".strip(),
-            spw=f"{f['spw']}:{max(c0 - 1, 0)}~{c1 + 1}", field=fields)
-    for f in chk.get("time", {}).get("findings", []):
-        if f["check"] == "scan_variability":
-            add("scan_variability", "amplitude variations", field=f["field"],
-                scan=",".join(str(x) for x in f["scans"]), spw=spws(f["spws"]))
+        lo, hi = f.get("mhz") or [None, None]
+        where = f" {lo:.1f}-{hi:.1f} MHz" if lo is not None else ""
+        known = f" ({', '.join(f['known_sources'])})" if f.get("known_sources") else ""
+        seen = (f"{f.get('n_target_fields_hit', 0)}/{f.get('n_target_fields_observed', 0)} targets"
+                + (", calibrator" if "calibrator" in f.get("roles", []) else ""))
+        add(f, f"rfi:{where}{known}, z {f['max_z']:.0f}, {seen}",
+            spw=f"{f['spw']}:{max(c0 - 1, 0)}~{c1 + 1}",
+            field="" if f.get("persistent") else ",".join(f.get("example_fields", [])))
     gains: dict[str, dict] = {}
     for f in chk.get("calibration", {}).get("findings", []):
-        ant, spw, k = f.get("antenna", ""), f.get("spw"), f["check"]
-        if k in ("bp_amp_outlier", "bp_phase_outlier", "bp_channel_spike"):
-            add(k, "bad antenna: bandpass", antenna=ant, spw=str(spw))
+        ant, k = f.get("antenna", ""), f["check"]
+        if not f.get("confidence"):
+            continue
+        if k == "bp_channel_spike":
+            c0, c1 = f["chan"]
+            add(f, f"bandpass: channel spike on all antennas, z {f.get('z', 0):.0f}", spw=f"{f['spw']}:{max(c0 - 1, 0)}~{c1 + 1}")
+        elif k == "bp_phase_outlier":
+            add(f, f"bad_antenna: bandpass phase, z {f['z']:.0f}", antenna=ant, spw=str(f["spw"]))
         elif k in ("delay_outlier", "calibrator_antenna_amp"):
-            add(k, "bad antenna", antenna=ant)
+            add(f, "bad_antenna: " + ("delay" if k == "delay_outlier" else "calibrator amplitude") + f", z {abs(f['z'] or 0):.0f}",
+                antenna=ant)
         elif k.startswith("gain_") and (ant not in gains or f["z"] > gains[ant]["z"]):
             gains[ant] = f           # one row per antenna, from its strongest gain finding
         elif k == "baseline_outlier":
             corrs = f.get("corrs", [])
-            add(k, "bad baseline: low amplitude", antenna=f["baseline"], spw=spws(f["spws"]),
-                corr=corrs[0] if len(corrs) == 1 else "")
+            add(f, f"bad_baseline: low amplitude on {len({x for d in f['detail'] for x in d['fields']})} calibrators",
+                antenna=f["baseline"], spw=spws(f["spws"]), corr=corrs[0] if len(corrs) == 1 else "")
     for ant, f in sorted(gains.items()):
         b = f.get("bad_solutions") or {}
         sc = b.get("scans") or []
-        add(f["check"], "gain " + ("step" if "step" in f["check"] else "scatter"), antenna=ant,
+        add(f, f"bad_antenna: gain {'step' if 'step' in f['check'] else 'scatter'}, z {f['z']:.0f}", antenna=ant,
             scan=f"{sc[0]}~{sc[-1]}" if len(sc) > 1 else (str(sc[0]) if sc else ""), spw=spws(b.get("spws") or []))
     for f in chk.get("weights", {}).get("findings", []):
         if f["check"] == "weight_outlier_hub":
             r = f.get("suggested_row", {})
-            add("weight_outlier_hub", "weight outliers", scan=str(r.get("Scan", "")), antenna=r.get("Antenna", f.get("antenna", "")),
+            add(f, "bad_antenna: weight outliers", scan=str(r.get("Scan", "")), antenna=r.get("Antenna", f.get("antenna", "")),
                 spw=str(r.get("SPW", "")))
     return rows
 
@@ -312,7 +328,7 @@ def region_labels(chk: dict, human: list[dict]) -> list[dict]:
                     "has_gap": f.get("has_gap"), "n_fields": f.get("n_fields") or len(f.get("fields", [])),
                     "frac_target_fields": f.get("frac_target_fields"), "on_calibrator": "calibrator" in (f.get("roles") or []),
                     "persistent": f.get("persistent"), "reference_max_occ": f.get("reference_max_occ"),
-                    "known_source": bool(f.get("known_sources")),
+                    "known_source": bool(f.get("known_sources")), "confidence": f.get("confidence"),
                     "flagged": "chan" in hit, "flagged_whole_spw": hit == {"spw"}})
     return out
 
@@ -377,9 +393,17 @@ def benchmark(cfg: dict, ref, jobs: int = 1, out=None, limit: int | None = None,
         by_cat = defaultdict(list)
         for x in sc["per_human"]:
             by_cat[x["row"]["category"]].append(x["best"])
-        log(f"benchmark: {name}: {len(cands)} candidates, {len(human)} rows, F1 {sc['f1']}")
+        by_conf = defaultdict(list)
+        for x in sc["per_candidate"]:
+            by_conf[x["row"].get("confidence", "")].append(x["best"])
+        sure = [c for c in cands if c.get("confidence") in ("high", "medium")]
+        sc_sure = set_f1(sure, human, uni) if sure else {"precision": 0.0, "recall": 0.0, "f1": 0.0}
+        log(f"benchmark: {name}: {len(cands)} candidates, {len(human)} rows, F1 {sc['f1']} (high+medium {sc_sure['f1']})")
         tracks.append({"source": name, "sdm": m.get("sdm"), "dtype": m.get("dtype"), "n_candidates": len(cands),
                        "n_human": len(human), "precision": sc["precision"], "recall": sc["recall"], "f1": sc["f1"],
+                       "n_sure": len(sure), "precision_sure": sc_sure["precision"], "recall_sure": sc_sure["recall"],
+                       "f1_sure": sc_sure["f1"],
+                       "candidate_best_by_confidence": {k: [round(sum(v) / len(v), 3), len(v)] for k, v in by_conf.items()},
                        "candidate_best_by_check": {k: [round(sum(v) / len(v), 3), len(v)] for k, v in by_check.items()},
                        "human_best_by_category": {k: [round(sum(v) / len(v), 3), len(v)] for k, v in by_cat.items()}})
         regions += [{"source": name, **r} for r in region_labels(chk, human)]
@@ -404,6 +428,20 @@ def benchmark_report(summary: dict) -> str:
         L += ["## Overall", "", f"- Median precision {t.precision.median():.3f}, recall {t.recall.median():.3f}, "
               f"F1 {t.f1.median():.3f} (per track); candidates per track: median {t.n_candidates.median():.0f}, "
               f"reviewer rows: median {t.n_human.median():.0f}.", ""]
+        if "f1_sure" in t:
+            L += [f"- High and medium rows only: median {t.n_sure.median():.0f} per track; precision "
+                  f"{t.precision_sure.median():.3f}, recall {t.recall_sure.median():.3f}, F1 {t.f1_sure.median():.3f}.", ""]
+        agg = defaultdict(list)
+        for d in t.get("candidate_best_by_confidence", []):
+            for k, (v, n) in d.items():
+                agg[k].append((v, n))
+        if agg:
+            L += ["Mean best match of the candidates, by confidence:", "", "| Confidence | Rows | Per track | Mean |", "|---|---|---|---|"]
+            for k in ("high", "medium", "low"):
+                if k in agg:
+                    n = sum(x[1] for x in agg[k])
+                    L.append(f"| {k} | {n} | {n / len(t):.1f} | {sum(v * m for v, m in agg[k]) / n:.3f} |")
+            L.append("")
         agg = defaultdict(list)
         for d in t.candidate_best_by_check:
             for k, (v, n) in d.items():
@@ -433,6 +471,11 @@ def benchmark_report(summary: dict) -> str:
                          ("known_source", "mean")):
             g = lambda d: getattr(pd.to_numeric(d[col], errors="coerce").astype(float), how)()
             L.append(f"| {col} ({'median' if how == 'median' else 'fraction'}) | {g(f):.3g} | {g(nf):.3g} |")
+        if "confidence" in rr:
+            L += ["", "Fraction flagged, by the region's confidence (none: reported only):", ""]
+            for k, g in rr.groupby(rr.confidence.fillna("none")):
+                L.append(f"- {k}: {g.flagged.mean():.2f} by channel range, "
+                         f"{(g.flagged | g.flagged_whole_spw).mean():.2f} with whole-SPW rows, of {len(g)}")
         L += ["", "Fraction flagged, by max z:", ""]
         bins = pd.cut(pd.to_numeric(rr.max_z, errors="coerce"), [0, 8, 15, 30, 100, 1e9])
         for k, g in rr.groupby(bins, observed=True):
