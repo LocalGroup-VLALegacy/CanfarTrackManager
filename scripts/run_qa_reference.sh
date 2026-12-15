@@ -22,5 +22,5 @@ if (( ${#NEED[@]} )); then
 fi
 export PYTHONPATH="$REPO:${PYTHONPATH:-}"
 echo "$(date -u +%FT%TZ) qa_review build on $(hostname) session ${skaha_sessionid:-?}; $("$PY" -V 2>&1); $(nproc) cpus; commit $(git -C "$REPO" rev-parse --short HEAD 2>/dev/null)"
-"$PY" -m trackmanager.qa_review build-reference --config "$CONFIG" "$@"
+"$PY" -u -m trackmanager.qa_review build-reference --config "$CONFIG" "$@"
 echo "$(date -u +%FT%TZ) done"
