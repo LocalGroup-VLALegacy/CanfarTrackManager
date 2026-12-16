@@ -1,0 +1,17 @@
+# Reference bundle for the QA review of VVINGS / LGLBS tracks (trackmanager/qa_review; docs/qa_review/README.md).
+#   python -m trackmanager.qa_review build-reference --config examples/qa_review_vvings.yaml --jobs 8
+#   (headless: scripts/submit_qa_reference.sh examples/qa_review_vvings.yaml --jobs 8)
+# The generated docs go to <reference_root>/reference/<date>/docs/.
+reference_root: /arc/projects/VVINGS/qa_review
+tap_url: https://data-query.nrao.edu/tap
+inputs:
+  flag_workbooks:                       # exported flag workbooks (AutoDataIngest era)
+    - /arc/projects/VVINGS/vla_review_products/manual_flags
+  flag_csv_roots: []                    # CanfarTrackManager run roots (tracks/*/flag_tab.csv), once tracks reach DONE
+  rfi_scans:                            # VLA L-band RFI survey spectra
+    - /arc/projects/VVINGS/vla_review_products/rfi_scans
+  products:                             # tarballs, folders holding products/, or <dir>/<EB>/iter_<n>/ folders
+    - /arc/projects/VVINGS/vla_review_products/VLAXL_products          # AutoDataIngest era
+    - /arc/projects/VVINGS/vvings_processing/calibrated/products       # CanfarTrackManager (latest iter_<n>)
+products_settle_minutes: 30            # tars (or AQUA reports) modified more recently are left for the next build
+thresholds: {}                          # overrides of residual_check.DEFAULT_THRESHOLDS
