@@ -27,7 +27,6 @@ import datetime as dt
 import hashlib
 import json
 import os
-import pickle
 import re
 import subprocess
 import time
@@ -93,7 +92,7 @@ def _key(p: Path, kind: str = "metrics", version=None) -> str:
 
 
 class FileCache:
-    """Results of slow steps keyed by `_key` (pickle or JSON)."""
+    """Results of slow steps keyed by `_key`, stored as JSON (never pickle: the cache is shared)."""
 
     def __init__(self, root):
         self.root = Path(root)
@@ -101,20 +100,17 @@ class FileCache:
     def key(self, path, kind="workbooks") -> str:
         return _key(Path(path), kind)
 
-    def get(self, path, fn, kind="workbooks", fmt="pickle"):
+    def get(self, path, fn, kind="workbooks"):
         path = Path(path)
         d = self.root / kind
         d.mkdir(parents=True, exist_ok=True)
-        f = d / (self.key(path, kind) + (".pkl" if fmt == "pickle" else ".json"))
+        f = d / (self.key(path, kind) + ".json")
         if f.exists():
-            return pickle.loads(f.read_bytes()) if fmt == "pickle" else json.loads(f.read_text())
+            return json.loads(f.read_text())
         val = fn(path)
         tmp = f.with_name("." + f.name + ".tmp")
-        if fmt == "pickle":
-            tmp.write_bytes(pickle.dumps(val))
-        else:
-            tmp.write_text(product_metrics.dumps(val))
-            val = json.loads(tmp.read_text())   # what a cache hit would return: plain JSON types
+        tmp.write_text(product_metrics.dumps(val))
+        val = json.loads(tmp.read_text())   # what a cache hit would return: plain JSON types
         os.replace(tmp, f)
         return val
 
@@ -202,7 +198,7 @@ def _metrics_one(args):
     """Worker of warm_metrics (top level, so a process pool can pickle it)."""
     cache_root, src = args
     try:
-        FileCache(cache_root).get(Path(src), product_metrics.compute, kind="metrics", fmt="json")
+        FileCache(cache_root).get(Path(src), product_metrics.compute, kind="metrics")
         return src, None
     except Exception as e:      # e.g. a truncated tar: reported, and the build goes on without it
         return src, f"{type(e).__name__}: {e}"[:300]
@@ -304,7 +300,7 @@ def build(cfg: dict, log=print, offline: bool = False, products_limit: int | Non
             if jobs <= 1 or t is not s:
                 log(f"products: {product_metrics.source_name(t)}")
             try:
-                metrics[product_metrics.source_name(t)] = cache.get(t, product_metrics.compute, kind="metrics", fmt="json")
+                metrics[product_metrics.source_name(t)] = cache.get(t, product_metrics.compute, kind="metrics")
             except Exception as e:      # a truncated tar must not end the build
                 failed[str(t)] = f"{type(e).__name__}: {e}"[:300]
                 log(f"products: FAILED {product_metrics.source_name(t)}: {failed[str(t)]}")

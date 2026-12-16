@@ -10,6 +10,7 @@ CONFIG=$(readlink -f "${1:?usage: submit_qa_reference.sh <qa_review.yaml> [build
 PY=${TM_PYTHON:-python3}
 ROOT=$("$PY" -c 'import sys, yaml, os; c = yaml.safe_load(open(sys.argv[1])); r = c["reference_root"]
 print(r if os.path.isabs(r) else os.path.join(os.path.dirname(sys.argv[1]), r))' "$CONFIG")
+mkdir -p "$ROOT"
 # the pinned client, not the `canfar` on PATH (scripts/pydeps.sh)
 source "$REPO/scripts/pydeps.sh"
 tm_pydeps "$PY" "$CONFIG" canfar

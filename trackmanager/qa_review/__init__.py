@@ -12,7 +12,7 @@ package, so the core stays stdlib + pyyaml.
 from __future__ import annotations
 
 MISSING: list[str] = []
-for _mod in ("numpy", "pandas", "openpyxl"):
+for _mod in ("numpy", "pandas", "openpyxl", "pyarrow"):
     try:
         __import__(_mod)
     except ImportError:  # pragma: no cover - depends on the environment

@@ -438,7 +438,7 @@ def benchmark(cfg: dict, ref, jobs: int = 1, out=None, limit: int | None = None,
             continue
         name = product_metrics.source_name(src)
         try:
-            m = cache.get(src, product_metrics.compute, kind="metrics", fmt="json")
+            m = cache.get(src, product_metrics.compute, kind="metrics")
         except Exception as e:
             log(f"benchmark: FAILED {name}: {e}")
             continue

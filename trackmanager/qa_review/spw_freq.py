@@ -21,7 +21,9 @@ inside the 0.1 MHz bins used for occupancy.
 """
 from __future__ import annotations
 
+import io
 import json
+import pickle
 import re
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -67,12 +69,32 @@ def table_from_spw_definitions(defs: dict) -> tuple[dict[int, Spw], bool]:
     return out, same
 
 
-def load_spw_definitions(path_or_bytes) -> dict:
-    import io
+# What a pickled numpy array of plain values needs (numpy 1.x and 2.x module names).
+_NPY_GLOBALS = {("numpy", "ndarray"), ("numpy", "dtype"), ("_codecs", "encode")} | {
+    (f"numpy.{core}.multiarray", fn) for core in ("core", "_core") for fn in ("_reconstruct", "scalar")}
 
+
+class _DataUnpickler(pickle.Unpickler):
+    """Unpickles numpy data only: any other class or function is refused, so a crafted file cannot
+    run code."""
+
+    def find_class(self, module, name):
+        if (module, name) not in _NPY_GLOBALS:
+            raise pickle.UnpicklingError(f"spw_definitions.npy: refusing to load {module}.{name}")
+        return super().find_class(module, name)
+
+
+def load_spw_definitions(path_or_bytes) -> dict:
+    """The dict in a spw_definitions.npy. ReductionPipeline saves it with np.save, i.e. pickled, so
+    np.load(allow_pickle=False) cannot read it; it is unpickled with _DataUnpickler instead."""
     import numpy as np
-    src = io.BytesIO(path_or_bytes) if isinstance(path_or_bytes, (bytes, bytearray)) else path_or_bytes
-    return np.load(src, allow_pickle=True).item()
+    data = path_or_bytes if isinstance(path_or_bytes, (bytes, bytearray)) else Path(path_or_bytes).read_bytes()
+    f = io.BytesIO(data)
+    version = np.lib.format.read_magic(f)
+    header = np.lib.format.read_array_header_1_0 if version == (1, 0) else np.lib.format.read_array_header_2_0
+    if not header(f)[2].hasobject:
+        raise ValueError("spw_definitions.npy does not hold a dict")
+    return _DataUnpickler(f).load().item()
 
 
 def _split(v: str) -> list[str]:

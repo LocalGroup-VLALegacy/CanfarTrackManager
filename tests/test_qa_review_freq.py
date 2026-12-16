@@ -1,5 +1,6 @@
 """qa_review: SPW -> frequency tables, MS numbering schemes, occupancy, the RFI survey reader."""
 import io
+import pickle
 import tarfile
 
 import pytest
@@ -32,6 +33,24 @@ def test_tables_agree():
     lo, hi = npy[7].interval_mhz(400, 511)
     assert lo == pytest.approx(1611.918164 + 399.5 * 0.0078125, abs=1e-6)
     assert hi == pytest.approx(1611.918164 + 511.5 * 0.0078125, abs=1e-6)
+
+
+def test_load_spw_definitions(tmp_path):
+    # as ReductionPipeline saves it: a pickled dict holding numpy scalars
+    defs = {np.int64(7): {**DEFS[7], "freq_0_topo": np.float64(DEFS[7]["freq_0_topo"]), "baseband": np.str_("A0C0")}}
+    np.save(tmp_path / "s.npy", defs, allow_pickle=True)
+    assert sf.load_spw_definitions(tmp_path / "s.npy") == defs
+    assert sf.load_spw_definitions((tmp_path / "s.npy").read_bytes()) == defs
+
+
+def test_load_spw_definitions_runs_no_code(tmp_path):
+    class Evil:
+        def __reduce__(self):
+            return (exec, ("raise SystemExit('ran')",))
+
+    np.save(tmp_path / "s.npy", {0: Evil()}, allow_pickle=True)
+    with pytest.raises(pickle.UnpicklingError, match="refusing"):
+        sf.load_spw_definitions(tmp_path / "s.npy")
 
 
 def test_intervals_report_misfits():
