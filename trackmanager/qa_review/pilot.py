@@ -10,16 +10,19 @@ For each EB with products:
   - where a reviewer flagged iteration n (the rows added in iteration n+1's
     `inputs/manual_flagging.txt`), score iteration n's candidates against those rows.
 
-Scoring is a graded overlap (`set_f1`). Each row selects a set on four axes: fields, scans,
-(spw, channel) and baselines; an empty selection means the whole axis. Channels count only where
-some field still has data. Correlation is not an axis (a one-correlation row scores as both). Two rows match with the
-product of their per-axis Jaccard indices, so a row that flags too widely scores low as well as one
-that misses. Precision is the mean best match of each candidate, recall that of each human row.
+Scoring is a graded overlap (`set_f1`). Each row selects a set on five axes: fields, scans,
+(spw, channel), baselines and parallel-hand correlations; an empty selection means the whole axis.
+Channels count only where some field still has data. A sixth, time, compares the integrations of
+the scans the two rows share, so a few seconds does not score as the whole scan. Two rows match
+with the product of their per-axis Jaccard indices, so a row that flags too widely scores low as
+well as one that misses. Precision is the mean best match of each candidate, recall that of each
+human row.
 """
 from __future__ import annotations
 
 import datetime as dt
 import json
+import math
 import re
 from collections import defaultdict
 from itertools import combinations
@@ -28,7 +31,10 @@ from pathlib import Path
 from . import flag_corpus as fc
 from . import product_metrics, residual_check
 
-AXES = ("field", "scan", "chan", "baseline")
+CASA_TIME = re.compile(r"^(\d{4})/(\d\d)/(\d\d)/(\d\d):(\d\d):(\d\d(?:\.\d*)?)$")
+
+AXES = ("field", "scan", "chan", "baseline", "corr", "time")
+CORRS = frozenset({"RR", "LL"})
 
 
 # ---- rows ---------------------------------------------------------------------------------------
@@ -73,7 +79,8 @@ def human_rows(prev_text: str, next_text: str) -> list[dict]:
         if r["reviewer"] == "TEMPLATE":
             continue
         out.append({"field": kv.get("field", ""), "scan": kv.get("scan", ""), "spw": kv.get("spw", ""),
-                    "antenna": kv.get("antenna", "").replace("&&", "&"), "desc": r["desc"], "source": "human"})
+                    "antenna": kv.get("antenna", "").replace("&&", "&"), "corr": r["corr"], "start": r["start"],
+                    "end": r["end"], "desc": r["desc"], "source": "human"})
     return out
 
 
@@ -94,7 +101,7 @@ def candidate_rows(chk: dict) -> list[dict]:
             continue
         if f["check"] == "spw_rfi_dominated":
             add(f, f"rfi: SPW {f['spw']} mostly lost ({f['frac_pipeline_flagged']:.0%} pipeline-flagged, "
-                   f"{f['frac_rfi_regions']:.0%} RFI regions)", spw=str(f["spw"]))
+                   f"{f['frac_rfi_regions']:.0%} RFI regions); alternative to its region rows", spw=str(f["spw"]))
             continue
         c0, c1 = f["chan"]
         lo, hi = f.get("mhz") or [None, None]
@@ -136,11 +143,46 @@ def candidate_rows(chk: dict) -> list[dict]:
 
 
 # ---- scoring ------------------------------------------------------------------------------------
-def universe(src, metrics: dict) -> dict:
+def casa_to_mjds(text) -> float | None:
+    """'2026/08/15/22:07:12' (decimals allowed) -> MJD seconds; None when blank or malformed."""
+    m = CASA_TIME.match(str(text or "").strip())
+    if not m:
+        return None
+    y, mo, d, h, mi = (int(x) for x in m.groups()[:5])
+    try:
+        t = dt.datetime(y, mo, d, h, mi) + dt.timedelta(seconds=float(m[6]))
+    except ValueError:
+        return None
+    return (t - product_metrics.MJD0).total_seconds()
+
+
+def _time_range(row: dict) -> tuple[float, float] | None:
+    """A row's (start, end) in MJD seconds, open ends as infinities; None when it has no time limit."""
+    a, b = casa_to_mjds(row.get("start")), casa_to_mjds(row.get("end"))
+    if a is None and b is None:
+        return None
+    return (-math.inf if a is None else a, math.inf if b is None else b)
+
+
+def scan_times(p) -> dict[int, list[float]]:
+    """{scan: integration times (MJD s)} from the amp-vs-time exports."""
+    times = defaultdict(set)
+    for name in p.names("scan_plots_txt/", "_amp_time.txt"):
+        try:
+            d = p.table(name)
+        except Exception:
+            continue
+        for scan, t in d[["scan", "x"]].drop_duplicates().itertuples(index=False):
+            times[int(scan)].add(float(t))
+    return {k: sorted(v) for k, v in times.items()}
+
+
+def universe(src, metrics: dict, rows=()) -> dict:
     """What each axis holds for this track: target and calibrator fields, scans, (spw, chan) and
-    baselines."""
+    baselines. Integration times are read only when one of `rows` has a time limit."""
     p = product_metrics.Products(src)
     try:
+        times = scan_times(p) if any(_time_range(r) for r in rows) else {}
         scans = sorted({int(m[3]) for n in p.names("scan_plots_txt/") if (m := product_metrics.SCAN_ECSV.match(n)
                                                                             or product_metrics.SCAN_TXT.match(n))})
     finally:
@@ -156,7 +198,17 @@ def universe(src, metrics: dict) -> dict:
     chans = present or {(s["spw"], c) for s in (metrics.get("spw") or {}).get("spws", []) for c in range(s["nchan"])}
     ants = sorted((metrics.get("delays") or {}).get("max_abs_delay_ns", {}))
     return {"field": set(fields), "scan": set(scans), "chan": chans,
-            "baseline": {frozenset(b) for b in combinations(ants, 2)}}
+            "baseline": {frozenset(b) for b in combinations(ants, 2)}, "times": times}
+
+
+def _integrations(times: list[float], span: tuple[float, float] | None) -> set[float]:
+    """The integrations of one scan inside `span` (all without one). A stamp is an integration's
+    midpoint, so half an integration either side still counts."""
+    if span is None:
+        return set(times)
+    steps = sorted(b - a for a, b in zip(times, times[1:]))
+    half = steps[len(steps) // 2] / 2 if steps else 2.5
+    return {t for t in times if t + half >= span[0] and t - half <= span[1]}
 
 
 def selection(row: dict, uni: dict) -> dict:
@@ -179,6 +231,13 @@ def selection(row: dict, uni: dict) -> dict:
         else:
             bl |= {b for b in uni["baseline"] if part in b}
     out["baseline"] = bl if row["antenna"] else uni["baseline"]
+    corr = {x.strip().upper() for x in str(row.get("corr") or "").split(",") if x.strip()}
+    out["corr"] = set(CORRS) if not corr or "*" in corr else corr
+    out["span"] = _time_range(row)
+    times = uni.get("times") or {}
+    if out["span"] and times:       # only the scans the time range reaches
+        hit = {s for s in out["scan"] if _integrations(times.get(s, []), out["span"])}
+        out["scan"] = hit or out["scan"]
     return out
 
 
@@ -186,9 +245,21 @@ def _jac(a: set, b: set) -> float:
     return len(a & b) / len(a | b) if a | b else 1.0
 
 
+def _time_match(s1: dict, s2: dict, uni: dict) -> float:
+    """Jaccard of the two rows' integrations within the scans both select (the scan axis already
+    scores the scans they don't share). 1 when neither row has a time limit, or times are unknown."""
+    if not (s1["span"] or s2["span"]):
+        return 1.0
+    times = uni.get("times") or {}
+    sets = [{(sc, t) for sc in s1["scan"] & s2["scan"] for t in _integrations(times.get(sc, []), s["span"])}
+            for s in (s1, s2)]
+    return _jac(*sets)
+
+
 def match(r1: dict, r2: dict, uni: dict, s1=None, s2=None) -> tuple[float, dict]:
     s1, s2 = s1 or selection(r1, uni), s2 or selection(r2, uni)
-    per = {k: round(_jac(s1[k], s2[k]), 3) for k in AXES}
+    per = {k: round(_jac(s1[k], s2[k]), 3) for k in AXES if k != "time"}
+    per["time"] = round(_time_match(s1, s2, uni), 3)
     score = 1.0
     for v in per.values():
         score *= v
@@ -242,7 +313,7 @@ def run(products_root, tracks_root, ref=None, thresholds=None, out=None, log=pri
             if nxt.is_file():
                 human = human_rows(cur.read_text() if cur.is_file() else "", nxt.read_text())
                 rec["human"] = human
-                rec["score"] = set_f1(cands, human, universe(it, metrics))
+                rec["score"] = set_f1(cands, human, universe(it, metrics, cands + human))
             if out:
                 (out / "checks" / f"{name}.json").write_text(product_metrics.dumps(chk))
             results.append(rec)
@@ -255,7 +326,7 @@ def run(products_root, tracks_root, ref=None, thresholds=None, out=None, log=pri
 
 
 def _row_text(r: dict) -> str:
-    sel = ", ".join(f"{k}={r[k]}" for k in ("field", "scan", "spw", "antenna") if r.get(k))
+    sel = ", ".join(f"{k}={r[k]}" for k in ("field", "scan", "spw", "antenna", "corr", "start", "end") if r.get(k))
     return f"`{sel or 'all'}` {r.get('desc', '')}".strip()
 
 
@@ -294,7 +365,8 @@ def corpus_rows(rows_df, sdm: str, dtype: str) -> list[dict]:
     if dtype:
         r = r[r.dtype == dtype]
     return [{"field": x.field or "", "scan": str(x.scan or ""), "spw": str(x.spw or "").replace(" ", ""),
-             "antenna": str(x.antenna or "").replace("&&", "&"), "corr": x.corr or "", "desc": x.category,
+             "antenna": str(x.antenna or "").replace("&&", "&"), "corr": x.corr or "", "start": str(x.start or ""),
+             "end": str(x.end or ""), "desc": x.category,
              "category": x.category, "source": "human"} for x in r.itertuples()]
 
 
@@ -376,7 +448,7 @@ def benchmark(cfg: dict, ref, jobs: int = 1, out=None, limit: int | None = None,
         chk = json.loads(product_metrics.dumps(residual_check.run(m, ref, th)))
         cands = candidate_rows(chk)
         try:
-            uni = universe(src, m)
+            uni = universe(src, m, cands + human)
         except Exception as e:
             log(f"benchmark: no universe for {name}: {e}")
             continue

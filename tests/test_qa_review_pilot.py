@@ -12,7 +12,8 @@ def test_human_rows_are_the_additions_without_names():
     nxt = prev + ("mode='manual' spw='1:10~20' antenna='ea01&&ea02' reason='[MANUAL] Issue: RFI x. Flagged by Some One'\n"
                   "mode='manual' spw='0:5~6' reason='[MANUAL] Issue: tmpl. Flagged by TEMPLATE'\n")
     rows = pilot.human_rows(prev, nxt)
-    assert rows == [{"field": "", "scan": "", "spw": "1:10~20", "antenna": "ea01&ea02", "desc": "RFI x", "source": "human"}]
+    assert rows == [{"field": "", "scan": "", "spw": "1:10~20", "antenna": "ea01&ea02", "corr": "", "start": "",
+                     "end": "", "desc": "RFI x", "source": "human"}]
     assert "Some" not in str(rows)
 
 
@@ -25,6 +26,24 @@ def test_match_is_graded_per_axis():
     ant = {**ROW, "antenna": "ea01"}                       # 2 of 3 baselines
     assert pilot.match({**ROW, "antenna": "ea01&ea02"}, ant, UNI)[1]["baseline"] == 0.5
     assert pilot.selection({**ROW, "spw": "0~1"}, UNI)["chan"] == UNI["chan"]
+
+
+def test_correlation_and_time_are_axes():
+    t0 = pilot.casa_to_mjds("2026/08/15/22:00:00")
+    uni = {**UNI, "times": {1: [t0 + 5 * i for i in range(10)], 2: [t0 + 100 + 5 * i for i in range(10)]},
+           "scan": {1, 2}}
+    scan = {**ROW, "scan": "1"}
+    assert pilot.match(scan, {**scan, "corr": "RR"}, uni)[1]["corr"] == 0.5
+    short = {**scan, "start": "2026/08/15/22:00:00", "end": "2026/08/15/22:00:05"}       # 2 of 10
+    assert pilot.match(scan, short, uni)[0] == 0.2
+    assert pilot.match(short, short, uni)[0] == 1.0
+    later = {**scan, "start": "2026/08/15/22:00:30", "end": "2026/08/15/22:00:35"}
+    assert pilot.match(short, later, uni)[0] == 0.0
+    # a time range alone selects the scans it reaches
+    noscan = {**ROW, "start": "2026/08/15/22:00:00", "end": "2026/08/15/22:00:05"}
+    assert pilot.selection(noscan, uni)["scan"] == {1}
+    assert pilot.match(short, noscan, uni)[0] == 1.0
+    assert pilot.casa_to_mjds("2026/08/15") is None
 
 
 def test_set_f1():
@@ -78,6 +97,18 @@ def test_confidence_tiers():
            {"check": "bp_amp_outlier", "antenna": "ea03"}, {"check": "baseline_outlier", "baseline": "ea01&ea02"}]
     rc._calibration_confidence(cal)
     assert [f.get("confidence") for f in cal] == ["medium", "medium", "medium", None, None, "high"]
+
+
+def test_a_broken_gain_solution_is_high_confidence():
+    from trackmanager.qa_review import residual_check as rc
+    step = lambda ant, value, scans, table="finalphasegaincal_time_phase": {
+        "check": "gain_max_step_outlier", "antenna": ant, "table": table, "value": value,
+        "bad_solutions": {"scans": scans}}
+    cal = [step("ea01", 170.0, [27, 29]), {"check": "gain_scatter_outlier", "antenna": "ea01"},
+           step("ea02", 170.0, [27]), step("ea03", 60.0, [27, 29]),
+           step("ea04", 170.0, [27, 29], "finalampgaincal_time_amp")]
+    rc._calibration_confidence(cal)
+    assert [f["confidence"] for f in cal] == ["high", "high", "low", "low", "low"]
 
 
 def test_spw_lost_gives_a_low_whole_spw_row():

@@ -120,6 +120,11 @@ check is reported as *not done*, never as passed. Products made before 2026-12 h
     is flagged in full (an RFI window such as GOES or the radar, or a template row). Confirm it in
     `manual_flagging.txt` and the weblog flag summary; if nothing flagged it, report it as a
     pipeline or export problem.
+  - **A lost line SPW** (HI or OH; `label`) that no manual row explains is a FAIL, even when the
+    pipeline flagged it itself. Name the stage that flagged it (the per-SPW flag tables of the
+    weblog's RFI-flagging and apply-calibration stages) and say whether sibling tracks keep that
+    SPW. Put it at the top of the report, apart from the proposed rows. Verdict: §5.
+  - A continuum SPW that sibling tracks of the same setup and configuration also lose is a WARN.
   - `spw_low_coverage`: fewer than `spw_min_chan_frac` of its channels left. Report it with the
     cause when found.
 - **Per-target SPW setups.** VVINGS targets in one track can use different SPW sets (for example
@@ -160,10 +165,16 @@ check is reported as *not done*, never as passed. Products made before 2026-12 h
   - **SPW mostly lost** (`spw_rfi_dominated`): when the median target has lost ≥ `spw_lost_frac`
     (40%) of the SPW to pipeline flags and RFI regions, propose the whole SPW at medium
     confidence. Its rows match reviewers' rows better than medium RFI regions (mean 0.11 against
-    0.04), though reviewers often flag only the regions.
+    0.04), though reviewers often flag only the regions. Propose the region rows too, and mark
+    the whole-SPW row as the **alternative** to them: the reviewer ticks one or the other.
     - `persistent`: seen on a calibrator, or in at least `spike_min_fields` (2) of the target
       fields that observed that SPW *and* at least `spike_min_fields_frac` of them. With one to
       three targets, a spike in a single target is not persistent: check `time` for a burst.
+  - **Look at the unranked regions next to flagged channels.** A persistent region with `has_gap`
+    that is seen on a calibrator but has no `confidence` is leftover the thresholds pass over.
+    Check its spectra and propose it at low confidence only when the feature is plain there. The
+    check alone does not justify a row: reviewers flagged none of 11 such regions (z ≥ 8) by
+    channel range in the benchmark.
   - A persistent spike at a frequency in `rfi_frequencies.md`, or with a `known_source`, is RFI.
     Propose a channel-range row over all fields:
 
@@ -227,12 +238,17 @@ check is reported as *not done*, never as passed. Products made before 2026-12 h
   Judged only on fields bright enough that the amplitude is not noise. Report it; propose field +
   scans + SPWs only when the amp vs time plot confirms it (reviewers write these as "large amp
   variations", but across the corpus the check's scans rarely match theirs).
+  - **Virgo targets near M87** (within a few degrees; NGC4540, NGC4579): large, smooth SPW 0
+    variations can be M87 in the far sidelobes of the primary beam, not RFI or calibration. Say
+    so in the report and in the row's description. Whether to flag them or deal with them at
+    imaging is not decided.
 - **Time-limited RFI** (`time_burst`: single-integration jumps of at least `time_event_min_z` in
-  at least `time_burst_min_spws` SPWs). Many are scan starts. Look at the field's amp vs time plot;
-  when the event is real, propose a row with the field, scan and the event's start/end, widened by
-  one integration each side.
-  Reviewers' time flags are short: about 3 s median for RFI and 4 s for scan-start
-  (`corpus_summary.md`, durations).
+  at least `time_burst_min_spws` SPWs). Many are scan starts. **Report them; don't propose rows.**
+  Give the field, scan, start and end, and the size of the jump against the scan's median, after
+  checking the field's amp vs time plot. A reviewer can turn one into a row: widen it by one
+  integration each side. (Reviewers do write short time flags, about 3 s median for RFI and 4 s
+  for scan-start, `corpus_summary.md`, but in the first dry run none of 10 proposed time rows
+  matched one. Revisit when more tracks have been compared.)
 
 ### 3.3 Antennas, baselines and calibration
 
@@ -254,7 +270,8 @@ check is reported as *not done*, never as passed. Products made before 2026-12 h
 
   `bad_solutions` gives the scans and SPWs of the antenna's off solutions. Propose the antenna over
   that scan range (gain solutions are on calibrator scans; the range covers the targets between)
-  and those SPWs. Flag the whole track only when the off solutions span it.
+  and those SPWs. Flag the whole track only when the off solutions span it. When only one
+  correlation is off, set it in the row.
 - **Calibrator amplitude per antenna** (`calibrator_antenna_amp`: beyond `antenna_amp_z` *and* at
   least `antenna_amp_min_dev`, 10%, from the array). An antenna low on a calibrator is usually a
   bad antenna for the whole track. Cross-check against the
@@ -292,17 +309,21 @@ check is reported as *not done*, never as passed. Products made before 2026-12 h
   - correlation LL, RR or blank.
   - Single channels are written as a range (`7:363~363`).
 - **Smallest selection that removes the problem.** Use field, scan and time when the evidence is
-  local; don't flag whole SPWs for a few channels.
+  local; don't flag whole SPWs for a few channels. The one exception is a mostly lost SPW
+  (§3.2, `spw_rfi_dominated`), proposed as an alternative to its region rows.
 - **Description.** `<category>: <reason> (confidence: high|medium|low)`, using the categories in
   `corpus_summary.md` (rfi, bad_antenna, bad_baseline, gain_phase, …). The agent prefixes
   `[AGENT]`. Use the finding's `confidence`:
-  - high: `baseline_outlier`; RFI regions as in §3.2;
+  - high: `baseline_outlier`; RFI regions as in §3.2; an antenna whose gain phase steps at least
+    `gain_phase_step_deg` (90°) with off solutions on two or more scans. Reviewers flagged 91%
+    of such antennas in the benchmark (amplitude collapses have too few cases for a rule);
   - medium: an antenna named by two check families (bandpass, delay, gain, calibrator amplitude);
   - medium: `spw_rfi_dominated`;
   - low: an antenna named by one family.
 
-  `bp_amp_outlier`, `bp_channel_spike` and `scan_variability` are reported, not proposed: their rows rarely matched
-  reviewers' (0.013, 0.007). A few low rows are fine. The reviewer decides whether to keep them.
+  `bp_amp_outlier`, `bp_channel_spike`, `scan_variability` and `time_burst` are reported, not
+  proposed: their rows rarely matched reviewers'. `scan_variability` alone is proposed when the
+  plot confirms it (§3.2). A few low rows are fine. The reviewer decides whether to keep them.
 - **No duplicates.** Don't propose a row already in `manual_flagging.txt` or already in the sheet.
 - **Cite evidence.** Each row carries the findings it rests on.
 
@@ -312,7 +333,11 @@ check is reported as *not done*, never as passed. Products made before 2026-12 h
 |---|---|
 | No FAIL items; only WARN items that need no flag | COMPLETE |
 | Proposed flags on calibrators (bandpass / flux / phase), a bad antenna, weight hubs, or persistent RFI not yet flagged | RESTART (with the rows) |
+| A line SPW lost (§3.1) and no row to apply | MANUAL REVIEW |
 | Products missing, pipeline errors a rerun won't fix, online flags missing, a setup mismatch the template can't express | MANUAL REVIEW, or HELP REQUESTED when no one can fix it in the sheet |
+
+When rows call for a RESTART and a line SPW is also lost, the verdict stays RESTART; state the
+lost SPW first, since the rows may not recover it.
 
 Report a PASS / WARN / FAIL table, one row per check in §3, with UNAVAILABLE checks listed
 separately. "Warn, don't block": a WARN alone is not a reason to RESTART.

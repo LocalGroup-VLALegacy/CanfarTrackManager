@@ -51,6 +51,10 @@ DEFAULT_THRESHOLDS = {
     # an SPW losing at least this fraction of its channels (pipeline flags in the median target,
     # plus RFI regions) gets a medium-confidence whole-SPW row
     "spw_lost_frac": 0.4,
+    # an antenna whose gain phase steps at least this far (degrees) with off solutions on two or
+    # more scans is high confidence (benchmark 2026-12-16: reviewers flagged 91% of such antennas,
+    # 29% of all gain rows' antennas)
+    "gain_phase_step_deg": 90.0,
 }
 
 # confidence of a proposed row, written into its description: high, medium or low; a finding
@@ -135,8 +139,12 @@ ANTENNA_FAMILY = {"bp_amp_outlier": "bandpass", "bp_phase_outlier": "bandpass", 
                   "gain_max_step_outlier": "gain", "gain_scatter_outlier": "gain", "calibrator_antenna_amp": "amp"}
 
 
-def _calibration_confidence(findings: list[dict]) -> None:
+def _calibration_confidence(findings: list[dict], th=DEFAULT_THRESHOLDS) -> None:
     fams = defaultdict(set)
+    severe = {f["antenna"] for f in findings
+              if f["check"] == "gain_max_step_outlier" and "phase" in f.get("table", "")
+              and (f.get("value") or 0) >= th["gain_phase_step_deg"]
+              and len((f.get("bad_solutions") or {}).get("scans") or []) >= 2}
     for f in findings:
         if f["check"] in ANTENNA_FAMILY:
             fams[f["antenna"]].add(ANTENNA_FAMILY[f["check"]])
@@ -144,6 +152,8 @@ def _calibration_confidence(findings: list[dict]) -> None:
         k = f["check"]
         if k == "baseline_outlier":
             f["confidence"] = "high"          # matches reviewers' rows at 0.81
+        elif k.startswith("gain_") and f["antenna"] in severe:
+            f["confidence"] = "high"
         elif k in ANTENNA_FAMILY and k != "bp_amp_outlier":
             f["confidence"] = "medium" if len(fams[f["antenna"]]) >= 2 else "low"
 
@@ -305,7 +315,7 @@ def calibration(metrics: dict, th=DEFAULT_THRESHOLDS) -> dict:
                 out.append({"check": "calibrator_antenna_amp", "field": field, "antenna": ant, "z": z,
                             "ratio": v["amp_rel_to_array"].get(ant), "evidence": [f"antennas.fields.{field}"]})
     out += _baseline_findings(metrics.get("baselines") or {}, th)
-    _calibration_confidence(out)
+    _calibration_confidence(out, th)
     for field, v in (metrics.get("uvresid", {}).get("fields") or {}).items():
         if v.get("resid_scatter_frac") and v["resid_scatter_frac"] >= th["uvresid_scatter_frac"]:
             out.append({"check": "calibrator_residual_scatter", "field": field, "value": v["resid_scatter_frac"],
